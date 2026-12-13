@@ -869,7 +869,7 @@
                 <div class="title-bar-left">
                     <div class="app-icon">📐</div>
                     <span class="app-title">iAxiom Placement System</span>
-                    <span class="app-version">v9.7.0</span>
+                    <span class="app-version">v9.8.0</span>
                 </div>
                 <div class="title-bar-right">
                     <span class="mode-badge normal" id="modeBadge">普通模式</span>
@@ -1116,21 +1116,12 @@
                 return matrix;
             }
 
-            // ============ 反重复随机（避免每周坐回原位/邻座） ============
+            // ============ 反重复（座位历史） ============
             const SEAT_HISTORY_KEY = 'iax_seat_history';   // 历次抽座记录（localStorage）
             const SEAT_HISTORY_MAX = 2;                    // 只记忆"上次"和"上上次"两张座位表
             // 座位历史随"导出座位表"一起写进 txt（应对还原卡/换电脑导致浏览器缓存丢失）
             const HISTORY_FILE_BEGIN = '=== iAxiom 座位历史缓存 开始（本段供程序读取，请勿修改或删除） ===';
             const HISTORY_FILE_END = '=== iAxiom 座位历史缓存 结束 ===';
-            const ANTI_REPEAT = {
-                exactDraws: 2,      // 禁止坐回"上次/上上次"中完全相同的座位
-                nearRadius: 1,      // 上次座位周围一圈（|Δ行|≤1 且 |Δ列|≤1）尽量避免
-                maxIterations: 8000, // 硬冲突修复迭代上限
-                partnerTries: 60,   // 硬冲突修复时每次尝试交换的候选人数
-                renewIterations: 1200, // "换邻居"优化迭代次数（让周围的人也和上次/上上次不同）
-                renewTries: 12,     // "换邻居"优化时每次尝试交换的候选人数
-                plateauChance: 0.25 // 找不到更优交换时，接受"等代价"交换的概率（跳出局部最优）
-            };
 
             // ============ 规则参数关键字（模式 B 斜角的细化选项） ============
             // 值：'F' 甲在乙前方（行号小，靠讲台）| 'K' 甲在乙后方 | null 不限
@@ -1631,19 +1622,13 @@
                 _generateSeats() {
                     if (this.students.length === 0) { alert('请先获取学生名单！'); return; }
                     this._setStatus('正在生成座位表...', 'busy');
-                    this._log('🎲 开始生成座位表（增强随机引擎 v3）...');
+                    this._log('🎲 开始生成座位表（逐人抽座引擎 v4）...');
                     this.generateBtn.disabled = true;
 
                     setTimeout(() => {
                         try {
                             this._randomSeat();
-                            this._log('随机座位分配完成（增强随机引擎 v3 + 反重复）');
-                            this._correctRules();
-                            // ★ 二次修复：规则修正会交换学生，被换下来的人可能落回旧位置附近，
-                            //    这里只交换"未被规则约束的学生"，因此不会破坏任何规则
-                            if (this._repeatGuard && this._ruleLocked && this._ruleLocked.size) {
-                                this._applyAntiRepeat(this._repeatGuard, this._ruleLocked);
-                            }
+                            this._log('逐人抽座完成（每次打乱名单 → 逐人标记合法空位 → 随机抽选）');
                             this._updateSeatDisplay();
                             try {
                                 this._log(this._repeatCheckText());
@@ -1662,59 +1647,81 @@
                 }
 
                 /**
-                 * 核心随机座位分配（增强版）
-                 * 使用 batch entropy + 多轮 Fisher-Yates 洗牌 + crypto 随机索引矩阵
+                 * 核心：逐人抽座（新随机流程）
+                 *   1) 打乱名单（每次生成都重新洗牌）
+                 *   2) 固定座位（模式 2）先落座，任何人不得占用
+                 *   3) 逐人抽座：每一步都在"还没被抽选的座位"里，按该生"前两次座位 + 他的规则"
+                 *      标记出全部合法位置，再在这些合法位置里随机抽选一个。
+                 *      抽座顺序：每次优先抽"合法位置最少"的同学（先难后易，同分按打乱后的顺序），
+                 *      这样不会出现"最后一个人无位可坐、只能硬塞"的情况。
+                 *   4) 某一步无合法位置时回溯（把上一位同学换到他的下一个合法位置）——只回退重选，绝不事后交换。
+                 *      严格方案全部失败时才按"规则优先"逐级放宽：
+                 *      旧邻座 → 连续靠窗/前三排换位 → 上次邻座 → 坐回原位 → 双人关系 → 单人规则
                  */
                 _randomSeat() {
                     const rows = 7, cols = 8;
                     this.ans = Array.from({ length: rows }, () => new Array(cols).fill(' '));
-                    this._ruleLocked = null;   // 规则锁在 _correctRules 中重建
 
-                    const studentCount = this.students.length;
-                    const shuffled = [...this.students];
-
-                    // 使用批量随机值提升熵质量：一次性获取 256 个 32-bit 随机值（crypto + 时间熵混合，带兜底）
-                    const entropyPool = new Uint32Array(256);
-                    fillEntropyPool(entropyPool);
-                    let entropyIdx = 0;
-                    function batchedCryptoRandom() {
-                        if (entropyIdx >= entropyPool.length) {
-                            fillEntropyPool(entropyPool);
-                            entropyIdx = 0;
-                        }
-                        return entropyPool[entropyIdx++] / 0x100000000;
-                    }
-
-                    // 多轮 Fisher-Yates 洗牌（3 轮），每轮独立随机化
-                    for (let round = 0; round < 3; round++) {
-                        for (let i = shuffled.length - 1; i > 0; i--) {
-                            const j = Math.floor(batchedCryptoRandom() * (i + 1));
-                            [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-                        }
-                    }
-
-                    // 生成随机索引矩阵（确保有足够整数范围）
-                    const matrixSize = rows * cols;
-                    const maxIdx = Math.max(studentCount, matrixSize);
-                    const indices = uniqueRandomMatrix(rows, cols, 1, maxIdx + 1, batchedCryptoRandom);
-
-                    // 填入学生
-                    for (let r = 0; r < rows; r++) {
-                        for (let c = 0; c < cols; c++) {
-                            const idx = indices[r][c] - 1;
-                            if (idx < shuffled.length) this.ans[r][c] = shuffled[idx];
-                        }
-                    }
-
-                    // ★ 反重复：先构建历史参照，再用"交换式修复"消除坐回原位/仍在邻座
+                    // ① 反重复参照（最近两次座位）
                     this._repeatGuard = this._buildRepeatGuard();
-                    this._antiRepeatStats = this._applyAntiRepeat(this._repeatGuard);
-                    if (this._repeatGuard) {
-                        this._log(`   ↳ 反重复修复：硬冲突迭代 ${this._antiRepeatStats.iterations} 次 · 换邻居 ${this._antiRepeatStats.renew || 0} 次 · 剩余 原位 ${this._antiRepeatStats.exact} / 邻座 ${this._antiRepeatStats.near}`);
+
+                    // ② 规则 → 座位约束（固定座位 / 单人约束 / 双人关系）
+                    const model = this._buildRuleModel();
+                    const ctx = {
+                        guard: this._repeatGuard,
+                        pos: new Map(),                 // 姓名 -> {r, c}（本次已落座）
+                        fixed: model.fixed,
+                        singles: model.singles,
+                        pairs: model.pairs,
+                        levelOf: new Map(),             // 姓名 -> 最终用到的放宽等级
+                        stats: { relax: 0, levels: {} }
+                    };
+
+                    // ③ 固定座位最先落座（任何人不得占用）
+                    for (const [name, seat] of model.fixed) {
+                        if (this.ans[seat.r][seat.c] === ' ') this._placeAt(name, seat, ctx);
                     }
 
-                    const seedForLog = getStrongSeed();
-                    this._log(`   ↳ 随机种子: ${seedForLog} | 熵池: batch-256 (crypto×时间熵) + 3轮洗牌 + 反重复修复`);
+                    // ④ 打乱名单（每次生成都重新洗牌）；座位不够时只安排前 56 人
+                    const order = this._shuffleInPlace(this.students.slice());
+                    const active = order.slice(0, rows * cols);
+                    const rank = new Map(order.map((n, i) => [n, i]));
+
+                    // ⑤ 第一轮：严格（不碰任何反重复硬约束）；失败再允许逐级放宽
+                    let ok = this._solveSeats(active, ctx, rank, false, 0, 2000);
+                    if (!ok) {
+                        // 第二轮：只放宽"反重复"，规则（固定座位/同桌/斜角…）仍然全部保留
+                        this._resetPlacement(ctx);
+                        ok = this._solveSeats(active, ctx, rank, true, 4, 8000);
+                    }
+                    if (!ok) {
+                        // 第三轮：规则实在无解时才妥协（先双人关系，再单人规则）
+                        this._resetPlacement(ctx);
+                        ok = this._solveSeats(active, ctx, rank, true, 6, 2000);
+                    }
+                    if (!ok) this._greedyPlace(active, ctx, rank);
+
+                    // ⑥ 兜底：仍有空位时把没落座的同学放进任意空位（学生数 > 座位数时不会发生）
+                    for (const name of order) {
+                        if (ctx.pos.has(name) || !this._hasEmptySeat()) continue;
+                        const empties = [];
+                        for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (this.ans[r][c] === ' ') empties.push({ r, c });
+                        this._placeAt(name, empties[Math.floor(cryptoRandom() * empties.length)], ctx);
+                    }
+
+                    // ⑦ 统计与日志
+                    let maxLevel = 0, relaxedPeople = 0;
+                    for (const lv of ctx.levelOf.values()) {
+                        if (lv > maxLevel) maxLevel = lv;
+                        if (lv > 0) relaxedPeople++;
+                    }
+                    ctx.stats.relax = maxLevel;
+                    this._placementStats = ctx.stats;
+                    const unplaced = this.students.filter(n => !ctx.pos.has(n)).length;
+                    this._log(`   ↳ 逐人抽座：${active.length} 人 · ${model.active ? '规则已并入座位约束' : '本次不应用规则'}`
+                        + ` · 反重复${maxLevel === 0 ? '全部严格满足' : `放宽 Lv${maxLevel}（${relaxedPeople} 人）`}`
+                        + (unplaced ? ` · 未落座 ${unplaced} 人` : ''));
+                    this._log(`   ↳ 随机种子: ${getStrongSeed()} | crypto×时间熵 + 逐人合法位抽选`);
                 }
 
                 // ---------- 反重复：座位历史 ----------
@@ -1875,456 +1882,368 @@
                 }
 
                 /**
-                 * 构建反重复参照（只记忆"上次"和"上上次"两张表）：
-                 *  exact    —— 上次、上上次坐过的完全相同座位
-                 *  near     —— 上次座位周围一圈的坐标（硬约束）
-                 *  refRow   —— 上次所在行（软约束）
-                 *  prevRing —— "上次"和"上上次"坐在他周围一圈的同学（并集，用于"换邻居"目标）
+                 * 构建反重复参照（只记忆"上次"和"上上次"两张座位表）
+                 *  byName:
+                 *    exact        —— 上次、上上次坐过的完全相同座位（"不坐回原位"看最近两次）
+                 *    near         —— 上次座位周围一圈的坐标（"不坐上次邻座"，硬约束）
+                 *    oldNeighbors —— 上次坐在他周围一圈的同学（只看上次；本周尽量不再相邻）
+                 *    lastRow      —— 上次所在行（软约束：尽量换排）
+                 *    edge2        —— 最近两次都坐在靠窗/靠墙列（第 1、2、7、8 列）
+                 *    front2       —— 最近两次都坐在前三排
                  */
                 _buildRepeatGuard() {
                     const list = this._loadSeatHistory();
                     if (!list.length) return null;
-                    const entries = list.slice(0, ANTI_REPEAT.exactDraws);   // [上次, 上上次]
-
-                    const exact = new Map();
-                    for (const entry of entries) {
-                        const seats = entry.seats || {};
-                        for (const name in seats) {
-                            if (!exact.has(name)) exact.set(name, new Set());
-                            exact.get(name).add(seats[name]);
+                    const entries = list.slice(0, 2);                 // [上次, 上上次]
+                    const lastSeats = (entries[0] && entries[0].seats) || {};
+                    const prevSeats = (entries[1] && entries[1].seats) || {};
+                    const byName = new Map();
+                    const infoOf = (name) => {
+                        if (!byName.has(name)) {
+                            byName.set(name, {
+                                exact: new Set(), near: new Set(), oldNeighbors: new Set(),
+                                lastRow: null, edge2: false, front2: false
+                            });
                         }
-                    }
-
-                    const refSeats = (entries[0] && entries[0].seats) || {};   // 上次
-                    const near = new Map();
-                    const refRow = new Map();
-                    for (const name in refSeats) {
-                        const parts = String(refSeats[name]).split(',');
+                        return byName.get(name);
+                    };
+                    const parseSeat = (s) => {
+                        const parts = String(s || '').split(',');
                         const r = parseInt(parts[0], 10), c = parseInt(parts[1], 10);
-                        if (isNaN(r) || isNaN(c)) continue;
-                        refRow.set(name, r);
-                        const ring = new Set();
-                        for (let dr = -ANTI_REPEAT.nearRadius; dr <= ANTI_REPEAT.nearRadius; dr++) {
-                            for (let dc = -ANTI_REPEAT.nearRadius; dc <= ANTI_REPEAT.nearRadius; dc++) {
-                                if (!dr && !dc) continue;
-                                const rr = r + dr, cc = c + dc;
-                                if (rr >= 0 && rr < 7 && cc >= 0 && cc < 8) ring.add(rr + ',' + cc);
-                            }
-                        }
-                        near.set(name, ring);
+                        return (isNaN(r) || isNaN(c)) ? null : { r, c };
+                    };
+                    const lastSeatOf = new Map();                     // 'r,c' -> 上次坐这里的同学
+                    for (const name in lastSeats) {
+                        const p = parseSeat(lastSeats[name]);
+                        if (p) lastSeatOf.set(p.r + ',' + p.c, name);
                     }
-
-                    // "换邻居"参照：上次 + 上上次 坐在他周围的同学（并集）
-                    const prevRing = new Map();
+                    // 1) 最近两次坐过的完全相同座位（硬：不坐回原位）
                     for (const entry of entries) {
                         const seats = entry.seats || {};
-                        const seatOf = new Map();                   // 'r,c' -> 姓名（该次）
-                        for (const name in seats) seatOf.set(String(seats[name]), name);
                         for (const name in seats) {
-                            const parts = String(seats[name]).split(',');
-                            const r = parseInt(parts[0], 10), c = parseInt(parts[1], 10);
-                            if (isNaN(r) || isNaN(c)) continue;
-                            if (!prevRing.has(name)) prevRing.set(name, new Set());
-                            const around = prevRing.get(name);
-                            for (let dr = -1; dr <= 1; dr++) {
-                                for (let dc = -1; dc <= 1; dc++) {
-                                    if (!dr && !dc) continue;
-                                    const rr = r + dr, cc = c + dc;
-                                    if (rr < 0 || rr >= 7 || cc < 0 || cc >= 8) continue;
-                                    const other = seatOf.get(rr + ',' + cc);
-                                    if (other && other !== name) around.add(other);
-                                }
+                            const p = parseSeat(seats[name]);
+                            if (p) infoOf(name).exact.add(p.r + ',' + p.c);
+                        }
+                    }
+                    // 2) 上次座位周围一圈 + 上次周围的同学 + 上次所在行
+                    for (const name in lastSeats) {
+                        const p = parseSeat(lastSeats[name]);
+                        if (!p) continue;
+                        const info = infoOf(name);
+                        info.lastRow = p.r;
+                        for (let dr = -1; dr <= 1; dr++) {
+                            for (let dc = -1; dc <= 1; dc++) {
+                                if (!dr && !dc) continue;
+                                const rr = p.r + dr, cc = p.c + dc;
+                                if (rr < 0 || rr >= 7 || cc < 0 || cc >= 8) continue;
+                                info.near.add(rr + ',' + cc);
+                                const other = lastSeatOf.get(rr + ',' + cc);
+                                if (other && other !== name) info.oldNeighbors.add(other);
                             }
                         }
                     }
-                    return { exact, near, refRow, prevRing, hasHistory: true };
+                    // 3) 连续两周靠窗/靠墙、连续两周前三排（硬：下周必须坐中间四列 / 倒数三排）
+                    for (const name in lastSeats) {
+                        const p1 = parseSeat(lastSeats[name]);
+                        if (!p1) continue;
+                        const p2 = parseSeat(prevSeats[name]);
+                        if (!p2) continue;
+                        const edgeCol = (c) => c === 0 || c === 1 || c === 6 || c === 7;
+                        const info = infoOf(name);
+                        info.edge2 = edgeCol(p1.c) && edgeCol(p2.c);
+                        info.front2 = p1.r <= 2 && p2.r <= 2;
+                    }
+                    return { byName, hasHistory: true };
                 }
 
-                // 代价：坐回原座位(1000) > 仍在邻座(200) > 与上次同排(1) + 近两次周围的人仍是邻居(每人 1)
-                _repeatCost(guard, name, r, c) {
-                    if (!guard) return 0;
-                    let cost = 0;
-                    const ex = guard.exact.get(name);
-                    if (ex && ex.has(r + ',' + c)) cost += 1000;
-                    const nr = guard.near.get(name);
-                    if (nr && nr.has(r + ',' + c)) cost += 200;
-                    if (guard.refRow.get(name) === r) cost += 1;
-                    return cost + this._neighborOverlap(guard, name, r, c);
+                _antiRepeatInfo(guard, name) {
+                    return guard && guard.byName ? guard.byName.get(name) : null;
                 }
 
-                // 上次/上上次坐在"他周围"的同学，现在还有几个仍在他周围
-                _neighborOverlap(guard, name, r, c) {
-                    const around = guard.prevRing && guard.prevRing.get(name);
-                    if (!around || !around.size) return 0;
-                    let k = 0;
+                _hasOldNeighbor(info, r, c) {
+                    if (!info || !info.oldNeighbors.size) return false;
                     for (let dr = -1; dr <= 1; dr++) {
                         for (let dc = -1; dc <= 1; dc++) {
                             if (!dr && !dc) continue;
                             const rr = r + dr, cc = c + dc;
                             if (rr < 0 || rr >= 7 || cc < 0 || cc >= 8) continue;
                             const other = this.ans[rr][cc];
-                            if (other && other !== ' ' && around.has(other)) k++;
+                            if (other && other !== ' ' && info.oldNeighbors.has(other)) return true;
                         }
                     }
-                    return k;
+                    return false;
                 }
 
                 /**
-                 * 交换 a、b 座位后总代价的变化（负值=更好）
-                 * 硬冲突（原位/邻座）权重远大于"邻居重复"，因此不会为了换邻居而牺牲硬约束。
+                 * 反重复硬约束判定（level 越大越宽松；level 只是"无座位可用"时的兜底开关）
+                 *   0 全部硬约束
+                 *   1 放宽"不和上次的邻座继续相邻"
+                 *   2 放宽"连续靠窗/前三排必须换到中间/后排"
+                 *   3 放宽"不坐上次座位周围一圈"
+                 *   4 放宽"不坐回最近两次的座位"
                  */
-                _swapScoreDelta(guard, a, b, pos) {
-                    const pa = pos.get(a), pb = pos.get(b);
-                    if (!pa || !pb) return 0;
-                    const hard = (name, r, c) => {
-                        let cost = 0;
-                        const key = r + ',' + c;
-                        const ex = guard.exact.get(name);
-                        if (ex && ex.has(key)) cost += 1000;
-                        const nr = guard.near.get(name);
-                        if (nr && nr.has(key)) cost += 200;
-                        if (guard.refRow.get(name) === r) cost += 1;
-                        return cost;
-                    };
-                    const hardDelta = (hard(a, pb.r, pb.c) + hard(b, pa.r, pa.c)) - (hard(a, pa.r, pa.c) + hard(b, pb.r, pb.c));
-                    if (hardDelta > 0) return 1000;      // 不接受引入硬冲突
-                    return hardDelta + this._neighborSwapDelta(guard, a, b, pos);
-                }
-
-                // 试交换 a、b 后，"周围重复"总数的变化（交换后会自动还原）
-                _neighborSwapDelta(guard, a, b, pos) {
-                    if (!guard.prevRing || !guard.prevRing.size) return 0;
-                    const affected = new Set();
-                    const collect = (name) => {
-                        const p = pos.get(name);
-                        if (!p) return;
-                        affected.add(name);
-                        for (let dr = -1; dr <= 1; dr++) {
-                            for (let dc = -1; dc <= 1; dc++) {
-                                if (!dr && !dc) continue;
-                                const rr = p.r + dr, cc = p.c + dc;
-                                if (rr < 0 || rr >= 7 || cc < 0 || cc >= 8) continue;
-                                const o = this.ans[rr][cc];
-                                if (o && o !== ' ') affected.add(o);
-                            }
-                        }
-                    };
-                    const sum = () => {
-                        let s = 0;
-                        for (const n of affected) {
-                            const p = pos.get(n);
-                            if (p) s += this._neighborOverlap(guard, n, p.r, p.c);
-                        }
-                        return s;
-                    };
-                    collect(a); collect(b);
-                    const before = sum();
-                    const pa = pos.get(a), pb = pos.get(b);
-                    this.ans[pa.r][pa.c] = b; this.ans[pb.r][pb.c] = a;
-                    pos.set(a, { r: pb.r, c: pb.c });
-                    pos.set(b, { r: pa.r, c: pa.c });
-                    collect(a); collect(b);
-                    const after = sum();
-                    this.ans[pa.r][pa.c] = a; this.ans[pb.r][pb.c] = b;
-                    pos.set(a, { r: pa.r, c: pa.c });
-                    pos.set(b, { r: pb.r, c: pb.c });
-                    return after - before;
-                }
-
-                /**
-                 * 交换式修复：通过学生之间互换座位，消除"坐回原位/仍在邻座"
-                 * （只做交换，不改变"一人一座"，因此不会产生重复或空位）
-                 * @param {object} guard 反重复参照
-                 * @param {Set} locked 受规则约束、不允许被交换的学生（可为空）
-                 */
-                _applyAntiRepeat(guard, locked) {
-                    const stats = { exact: 0, near: 0, rowsame: 0, iterations: 0, guard: !!guard };
-                    if (!guard) return stats;
-                    const isLocked = (n) => !!(locked && locked.has(n));
-                    const names = [];
-                    const pos = new Map();
-                    for (let r = 0; r < 7; r++) {
-                        for (let c = 0; c < 8; c++) {
-                            const n = this.ans[r][c];
-                            if (n && n !== ' ') { names.push(n); pos.set(n, { r, c }); }
-                        }
+                _passAntiRepeat(name, r, c, level, ctx) {
+                    const info = this._antiRepeatInfo(ctx.guard, name);
+                    if (!info) return true;
+                    const key = r + ',' + c;
+                    if (level < 4 && info.exact.has(key)) return false;
+                    if (level < 3 && info.near.has(key)) return false;
+                    if (level < 2) {
+                        if (info.edge2 && (c < 2 || c > 5)) return false;    // 中间四列 = 第 3~6 列
+                        if (info.front2 && (r < 4 || r > 6)) return false;   // 倒数三排 = 第 5~7 排
                     }
-                    if (names.length < 2) return stats;
-
-                    const costs = new Map();
-                    for (const n of names) {
-                        const p = pos.get(n);
-                        costs.set(n, this._repeatCost(guard, n, p.r, p.c));
-                    }
-
-                    const HARD = 200;   // 达到该代价视为需要修复（原位 1000 / 邻座 200）
-                    let failures = 0;
-                    let iter = 0;
-                    for (; iter < ANTI_REPEAT.maxIterations; iter++) {
-                        const violators = names.filter(n => !isLocked(n) && costs.get(n) >= HARD);
-                        if (!violators.length) break;
-                        const a = violators[Math.floor(cryptoRandom() * violators.length)];
-                        const pa = pos.get(a);
-                        let bestB = null, bestDelta = 0;
-                        for (let t = 0; t < ANTI_REPEAT.partnerTries; t++) {
-                            const b = names[Math.floor(cryptoRandom() * names.length)];
-                            if (b === a || isLocked(b)) continue;
-                            const pb = pos.get(b);
-                            const delta = (this._repeatCost(guard, a, pb.r, pb.c) + this._repeatCost(guard, b, pa.r, pa.c))
-                                        - (costs.get(a) + costs.get(b));
-                            if (delta < bestDelta) {
-                                bestDelta = delta; bestB = b;
-                                if (delta <= -HARD) break;   // 一次解决硬冲突，直接采用
-                            }
-                        }
-                        if (bestB) {
-                            const pb = pos.get(bestB);
-                            const tmp = this.ans[pa.r][pa.c];
-                            this.ans[pa.r][pa.c] = this.ans[pb.r][pb.c];
-                            this.ans[pb.r][pb.c] = tmp;
-                            pos.set(a, { r: pb.r, c: pb.c });
-                            pos.set(bestB, { r: pa.r, c: pa.c });
-                            costs.set(a, this._repeatCost(guard, a, pb.r, pb.c));
-                            costs.set(bestB, this._repeatCost(guard, bestB, pa.r, pa.c));
-                            failures = 0;
-                        } else {
-                            // 无法继续改进：达到上限后放弃剩余冲突（避免死循环）
-                            if (++failures > names.length * 2) break;
-                        }
-                    }
-
-                    // ── 第二阶段：换邻居 ──
-                    // 目标：让每个人周围的人与"上次/上上次"尽量都不同。
-                    // 做法：优先处理"仍有旧邻居在身边"的同学，接受变好的交换；
-                    //       找不到更好的交换时，以一定概率接受"等代价"交换（平台期游走），
-                    //       以便跳出局部最优。硬冲突权重远大于邻居重复，不会把谁换回原位/邻座。
-                    let renew = 0;
-                    if (guard.prevRing && guard.prevRing.size) {
-                        const overlapOf = (n) => {
-                            const p = pos.get(n);
-                            return p ? this._neighborOverlap(guard, n, p.r, p.c) : 0;
-                        };
-                        for (let it = 0; it < ANTI_REPEAT.renewIterations; it++) {
-                            const violators = [];
-                            for (const n of names) if (!isLocked(n) && overlapOf(n) > 0) violators.push(n);
-                            if (!violators.length) break;            // 已完全换开
-                            // 七成概率从"还有旧邻居"的同学里挑，三成随机（保持探索）
-                            const a = (cryptoRandom() < 0.7)
-                                ? violators[Math.floor(cryptoRandom() * violators.length)]
-                                : names[Math.floor(cryptoRandom() * names.length)];
-                            if (isLocked(a)) continue;
-                            let bestB = null, bestDelta = 0, flatB = null;
-                            for (let t = 0; t < ANTI_REPEAT.renewTries; t++) {
-                                const b = names[Math.floor(cryptoRandom() * names.length)];
-                                if (b === a || isLocked(b)) continue;
-                                const delta = this._swapScoreDelta(guard, a, b, pos);
-                                if (delta < bestDelta) {
-                                    bestDelta = delta; bestB = b;
-                                    if (delta <= -4) break;
-                                } else if (delta === 0 && !flatB) {
-                                    flatB = b;                       // 等代价备选（平台期游走用）
-                                }
-                            }
-                            if (!bestB && flatB && cryptoRandom() < ANTI_REPEAT.plateauChance) bestB = flatB;
-                            if (bestB) {
-                                const pa = pos.get(a), pb = pos.get(bestB);
-                                const tmp = this.ans[pa.r][pa.c];
-                                this.ans[pa.r][pa.c] = this.ans[pb.r][pb.c];
-                                this.ans[pb.r][pb.c] = tmp;
-                                pos.set(a, { r: pb.r, c: pb.c });
-                                pos.set(bestB, { r: pa.r, c: pa.c });
-                                renew++;
-                            }
-                        }
-                    }
-
-                    for (const n of names) {
-                        const p = pos.get(n);
-                        const cost = this._repeatCost(guard, n, p.r, p.c);
-                        if (cost >= 1000) stats.exact++;
-                        else if (cost >= HARD) stats.near++;
-                    }
-                    stats.iterations = iter;
-                    stats.renew = renew;
-                    return stats;
-                }
-
-                // 生成后的自检文案（对比历史，说明本次是否还有重复/邻座/熟人扎堆）
-                _repeatCheckText() {
-                    const guard = this._repeatGuard;
-                    if (!guard) return '📌 反重复：首次运行，已建立本周基准座位（下周起自动避开旧座位与邻座）';
-                    let exact = 0, near = 0, around = 0, checked = 0;
-                    for (let r = 0; r < 7; r++) {
-                        for (let c = 0; c < 8; c++) {
-                            const n = this.ans[r][c];
-                            if (!n || n === ' ') continue;
-                            checked++;
-                            const key = r + ',' + c;
-                            const ex = guard.exact.get(n);
-                            const nr = guard.near.get(n);
-                            if (ex && ex.has(key)) exact++;
-                            else if (nr && nr.has(key)) near++;
-                            else if (this._neighborOverlap(guard, n, r, c) > 0) around++;
-                        }
-                    }
-                    return `📌 反重复检查（${checked} 人）：坐回原座位 ${exact} 人 · 仍在邻座 ${near} 人 · 周围同学与近两次相同 ${around} 人`;
-                }
-
-
-                // ---------- 查找座位 ----------
-                _findSeat(name) {
-                    for (let r = 0; r < 7; r++) {
-                        for (let c = 0; c < 8; c++) {
-                            if (this.ans[r][c] === name) return { r, c };
-                        }
-                    }
-                    return null;
-                }
-
-                // ---------- 辅助方法 ----------
-                _buildPosMap() {
-                    const m = new Map();
-                    for (let r = 0; r < 7; r++) {
-                        for (let c = 0; c < 8; c++) {
-                            const name = this.ans[r][c];
-                            if (name && name !== ' ') m.set(name, { r, c });
-                        }
-                    }
-                    return m;
-                }
-
-                // 把某学生移到目标座位（与占位者交换；目标为空则直接坐下）
-                _moveSeat(name, target, posMap) {
-                    const p = posMap.get(name);
-                    if (!p || (p.r === target.r && p.c === target.c)) return;
-                    const occ = this.ans[target.r][target.c];
-                    this.ans[target.r][target.c] = name;
-                    this.ans[p.r][p.c] = (occ && occ !== ' ') ? occ : ' ';
-                    posMap.set(name, { r: target.r, c: target.c });
-                    if (occ && occ !== ' ' && occ !== name) posMap.set(occ, { r: p.r, c: p.c });
-                }
-
-                _swapSeats(r1, c1, r2, c2, posMap) {
-                    const a = this.ans[r1][c1], b = this.ans[r2][c2];
-                    this.ans[r1][c1] = b;
-                    this.ans[r2][c2] = a;
-                    if (a && a !== ' ') posMap.set(a, { r: r2, c: c2 });
-                    if (b && b !== ' ') posMap.set(b, { r: r1, c: c1 });
-                }
-
-                _tryCollectAvailable(candidates, swapName, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap) {
-                    const available = [];
-                    for (const cand of candidates) {
-                        const tr = cand.r, tc = cand.c;
-                        const occupant = this.ans[tr][tc];
-                        if (occupant === swapName) {
-                            available.length = 0;
-                            available.push(cand);
-                            break;
-                        }
-                        if (occupant && occupant !== ' ') {
-                            if (protectedByRule3.has(occupant) || protectedByDistance.has(occupant)) continue;
-                            if (constraintMap && constraintMap.has(occupant)) continue; // 带约束的同学不能被挤占
-                            const fixed = fixedSeats.get(occupant);
-                            if (fixed && fixed.r === tr && fixed.c === tc) continue;
-                        }
-                        available.push(cand);
-                    }
-                    // 反重复偏好：优先选择不在"历史座位 / 上次邻座"上的候选位
-                    // （规则修正也尽量不把同学放回原位；若全部候选都在旧位置附近，则退回原候选集）
-                    if (this._repeatGuard && available.length > 1) {
-                        const preferred = available.filter(cand =>
-                            this._repeatCost(this._repeatGuard, swapName, cand.r, cand.c) < 20);
-                        if (preferred.length) return preferred;
-                    }
-                    return available;
-                }
-
-                _pickAndSwap(available, cr, cc, posMap, protectedSet) {
-                    if (!available.length) return false;
-                    const pick = available[Math.floor(cryptoRandom() * available.length)];
-                    if (pick.r === cr && pick.c === cc) return false;
-                    this._swapSeats(cr, cc, pick.r, pick.c, posMap);
-                    if (protectedSet) protectedSet.add(this.ans[pick.r][pick.c]);
+                    if (level < 1 && info.oldNeighbors.size && this._hasOldNeighbor(info, r, c)) return false;
                     return true;
                 }
 
-                _correctRules() {
-                    if (!this.correctRulesEnabled) return;
+                _passSingleRules(name, r, c, level, ctx) {
+                    if (level >= 6) return true;          // 最后才破单人规则
+                    const fns = ctx.singles.get(name);
+                    if (!fns || !fns.length) return true;
+                    for (const fn of fns) if (!fn(r, c)) return false;
+                    return true;
+                }
+
+                _passPairRules(name, r, c, ctx, level) {
+                    if (level >= 5) return true;          // 先破双人关系，再破单人规则
+                    const rels = ctx.pairs.get(name);
+                    if (!rels || !rels.length) return true;
+                    for (const rel of rels) {
+                        const p = ctx.pos.get(rel.other);
+                        if (!p) continue;                 // 对方还没坐下，等他抽座时再校验
+                        if (!rel.fn(r, c, p)) return false;
+                    }
+                    return true;
+                }
+
+                // 反重复代价（越小越好；用于在"合法座位"里挑最不复旧的那个）
+                _repeatScore(name, r, c, ctx) {
+                    const info = this._antiRepeatInfo(ctx.guard, name);
+                    if (!info) return 0;
+                    let score = 0;
+                    const key = r + ',' + c;
+                    if (info.exact.has(key)) score += 1000;
+                    if (info.near.has(key)) score += 200;
+                    if (info.lastRow === r) score += 1;
+                    if (info.oldNeighbors.size && this._hasOldNeighbor(info, r, c)) score += 1;
+                    return score;
+                }
+
+                /**
+                 * 标记该学生当前的全部合法座位（尚未被占用 + 反重复 + 单人规则 + 双人关系）
+                 * @returns {Array<{r:number,c:number}>}
+                 */
+                _legalSeats(name, ctx, level) {
+                    const list = [];
+                    for (let r = 0; r < 7; r++) {
+                        for (let c = 0; c < 8; c++) {
+                            if (this.ans[r][c] !== ' ') continue;
+                            if (!this._passAntiRepeat(name, r, c, level, ctx)) continue;
+                            if (!this._passSingleRules(name, r, c, level, ctx)) continue;
+                            if (!this._passPairRules(name, r, c, ctx, level)) continue;
+                            list.push({ r, c });
+                        }
+                    }
+                    return list;
+                }
+
+                _shuffleInPlace(arr) {
+                    for (let i = arr.length - 1; i > 0; i--) {
+                        const j = Math.floor(cryptoRandom() * (i + 1));
+                        [arr[i], arr[j]] = [arr[j], arr[i]];
+                    }
+                    return arr;
+                }
+
+                // 按反重复代价排序（同分打乱），返回 {seat, score} 列表
+                _rankCandidates(name, cands, ctx, limit) {
+                    const scored = cands.map(seat => ({ seat, score: this._repeatScore(name, seat.r, seat.c, ctx) }));
+                    this._shuffleInPlace(scored);
+                    scored.sort((a, b) => a.score - b.score);
+                    const cap = limit ? Math.min(limit, scored.length) : scored.length;
+                    return scored.slice(0, Math.max(1, cap));
+                }
+
+                _placeAt(name, seat, ctx) {
+                    this.ans[seat.r][seat.c] = name;
+                    ctx.pos.set(name, { r: seat.r, c: seat.c });
+                }
+
+                _unplaceAt(name, seat, ctx) {
+                    if (this.ans[seat.r][seat.c] === name) this.ans[seat.r][seat.c] = ' ';
+                    ctx.pos.delete(name);
+                }
+
+                // 在合法座位里随机抽一个：只在"反重复代价最小"的那批里抽，保证随机性
+                _drawSeat(name, cands, ctx) {
+                    if (!cands.length) return null;
+                    const ranked = this._rankCandidates(name, cands, ctx);
+                    const best = ranked[0].score;
+                    const pool = ranked.filter(x => x.score === best);
+                    return pool[Math.floor(cryptoRandom() * pool.length)].seat;
+                }
+
+                _hasEmptySeat() {
+                    for (let r = 0; r < 7; r++) for (let c = 0; c < 8; c++) if (this.ans[r][c] === ' ') return true;
+                    return false;
+                }
+
+                // 清空本次抽座结果，只保留固定座位（严格方案失败、准备放宽时用）
+                _resetPlacement(ctx) {
+                    for (let r = 0; r < 7; r++) for (let c = 0; c < 8; c++) this.ans[r][c] = ' ';
+                    ctx.pos.clear();
+                    ctx.levelOf.clear();
+                    for (const [name, seat] of ctx.fixed) {
+                        if (this.ans[seat.r][seat.c] === ' ') this._placeAt(name, seat, ctx);
+                    }
+                }
+
+                // 挑"合法位置最少"的未落座学生（先难后易；同样少时按打乱后的顺序）
+                // 有双人规则的同学优先抽（规则优先，先配对再排其他人）
+                _bestUnplaced(active, ctx, rank) {
+                    let best = null, bestLegal = null, bestRank = Infinity;
+                    let pairBest = null, pairLegal = null, pairRank = Infinity;
+                    for (const n of active) {
+                        if (ctx.pos.has(n)) continue;
+                        const legal = this._legalSeats(n, ctx, 0);
+                        const rk = rank.get(n) || 0;
+                        if (ctx.pairs.has(n)) {
+                            if (!pairLegal || legal.length < pairLegal.length ||
+                                (legal.length === pairLegal.length && rk < pairRank)) {
+                                pairBest = n; pairLegal = legal; pairRank = rk;
+                                if (!pairLegal.length) break;      // 已经没有合法位置，不可能更少
+                            }
+                        } else if (!bestLegal || legal.length < bestLegal.length ||
+                            (legal.length === bestLegal.length && rk < bestRank)) {
+                            best = n; bestLegal = legal; bestRank = rk;
+                        }
+                    }
+                    if (pairLegal) return { name: pairBest, legal: pairLegal };
+                    return { name: best, legal: bestLegal };
+                }
+
+                /**
+                 * 前向检查：刚坐下的人只可能影响"上次的邻座"和"双人规则的另一半"，
+                 * 若这些人里有人因此一个合法位置都不剩，就说明这步走不通，提前回退。
+                 */
+                _forwardCheck(name, ctx, maxLevel) {
+                    const affected = new Set();
+                    const info = this._antiRepeatInfo(ctx.guard, name);
+                    if (info) for (const o of info.oldNeighbors) affected.add(o);
+                    for (const rel of (ctx.pairs.get(name) || [])) affected.add(rel.other);
+                    for (const y of affected) {
+                        if (y === name || ctx.pos.has(y)) continue;
+                        // 本轮允许放宽到 maxLevel，就按 maxLevel 判断，避免把"还能放宽解决"的走法提前剪掉
+                        if (!this._legalSeats(y, ctx, maxLevel).length) return false;
+                    }
+                    return true;
+                }
+
+                /**
+                 * 逐人抽座的求解：每一步选"合法位置最少"的学生，在他的合法位置里随机抽，
+                 * 走不通就回退上一位同学（只回退重选，不交换座位）。
+                 * @param {boolean} allowRelax 是否允许对"当前无合法位置"的学生逐级放宽
+                 * @param {number} maxLevel 本轮允许放宽到的最高等级（0=严格；4=只放宽反重复；6=规则也可妥协）
+                 */
+                _solveSeats(active, ctx, rank, allowRelax, maxLevel, maxNodes) {
+                    const budget = { nodes: 0, max: maxNodes };
+                    const dfs = () => {
+                        if (budget.nodes >= budget.max) return false;
+                        const pick = this._bestUnplaced(active, ctx, rank);
+                        if (!pick.name) return true;
+                        const name = pick.name;
+                        if (!pick.legal.length) {
+                            return allowRelax ? this._placeRelaxed(name, ctx, dfs, budget, maxLevel) : false;
+                        }
+                        const cands = this._rankCandidates(name, pick.legal, ctx, 18);
+                        for (const item of cands) {
+                            if (budget.nodes >= budget.max) return false;
+                            budget.nodes++;
+                            this._placeAt(name, item.seat, ctx);
+                            ctx.levelOf.set(name, 0);
+                            if (this._forwardCheck(name, ctx, maxLevel) && dfs()) return true;
+                            ctx.levelOf.delete(name);
+                            this._unplaceAt(name, item.seat, ctx);
+                        }
+                        return false;
+                    };
+                    return dfs();
+                }
+
+                // 该生在当前空位里没有任何"严格合法"位置时，按放宽等级 1→maxLevel 找位置
+                _placeRelaxed(name, ctx, dfs, budget, maxLevel) {
+                    for (let level = 1; level <= maxLevel; level++) {
+                        const legal = this._legalSeats(name, ctx, level);
+                        if (!legal.length) continue;
+                        const cands = this._rankCandidates(name, legal, ctx, 16);
+                        for (const item of cands) {
+                            if (budget.nodes >= budget.max) return false;
+                            budget.nodes++;
+                            this._placeAt(name, item.seat, ctx);
+                            ctx.levelOf.set(name, level);
+                            if (dfs()) return true;
+                            ctx.levelOf.delete(name);
+                            this._unplaceAt(name, item.seat, ctx);
+                        }
+                    }
+                    return false;
+                }
+
+                // 最终兜底：按打乱顺序逐个落座（尽量先满足约束，最后用纯空位）
+                _greedyPlace(active, ctx, rank) {
+                    const sorted = active.slice().sort((a, b) => (rank.get(a) || 0) - (rank.get(b) || 0));
+                    for (const name of sorted) {
+                        if (ctx.pos.has(name)) continue;
+                        for (let level = 0; level <= 6; level++) {
+                            const legal = this._legalSeats(name, ctx, level);
+                            if (!legal.length) continue;
+                            this._placeAt(name, this._drawSeat(name, legal, ctx), ctx);
+                            ctx.levelOf.set(name, level);
+                            break;
+                        }
+                    }
+                }
+
+                // 规则是否生效（沿用原来的"每天最多一次 / 特殊模式无冷却"节流）
+                _rulesActive() {
+                    if (!this.correctRulesEnabled) return false;
                     const adminMode = this.specialMode;
                     const storageKey = adminMode ? 'iax_correct_rules_week' : 'iax_correct_rules_day';
                     const cooldownMs = adminMode ? 0 : 86400000;
                     if (cooldownMs > 0) {
                         const lastApply = parseInt(localStorage.getItem(storageKey) || '0');
-                        if (Date.now() - lastApply < cooldownMs) return;
+                        if (Date.now() - lastApply < cooldownMs) return false;
                     }
                     const nextAllowed = adminMode ? getWeekEnd() : (Date.now() + cooldownMs);
-                    localStorage.setItem(storageKey, String(nextAllowed));
+                    try { localStorage.setItem(storageKey, String(nextAllowed)); } catch (e) { /* 忽略存储异常 */ }
                     this.correctRulesApplyCount++;
                     if (!adminMode && this.correctRulesApplyCount > 1) this.correctRulesEnabled = false;
+                    return true;
+                }
 
-                    const R = 7, C = 8, rng = cryptoRandom;
-                    const posMap = this._buildPosMap();
-
-                    const fixedSeats = new Map();
-                    for (const r of this.rules) {
-                        if (r[0] === '2' && r.length === 4) {
-                            const fr = parseInt(r[2]), fc = parseInt(r[3]);
-                            if (!isNaN(fr) && !isNaN(fc)) fixedSeats.set(r[1], { r: fr, c: fc });
-                        }
-                    }
-
-                    const protectedByRule3 = new Set();
-                    const protectedByDistance = new Set();
-
-                    // 被规则"锁住"的学生：本次生成中不允许再被反重复二次修复交换
-                    // （含：被规则移动过的人、约束中作为参照的人、固定座位的人）
-                    const ruleLocked = new Set();
-                    this._ruleLocked = ruleLocked;
-                    for (const fixedName of fixedSeats.keys()) ruleLocked.add(fixedName);
-
-                    // ── 约束叠加 ──
-                    // 同一人被多条移动规则命中时，后执行的规则只能在"仍满足此前已生效约束"的
-                    // 座位中挑选，使多个约束可以同时成立（如：第4~6行 ∩ 左半区、距B=2 ∩ 不邻C）。
-                    // 约束在规则生效（概率命中且人员在场）时登记；无法同时满足时保留旧约束、跳过本条。
-                    const constraintMap = new Map();          // 姓名 -> [约束函数 fn(r,c)=>bool]
-                    const addConstraint = (name, fn) => {
-                        if (!constraintMap.has(name)) constraintMap.set(name, []);
-                        constraintMap.get(name).push(fn);
-                        ruleLocked.add(name);
+                /**
+                 * 把 rules.txt 解析成"座位约束"：
+                 *   fixed   —— 模式 2 的固定座位（最高优先级：先落座、别人不能占）
+                 *   singles —— 单人约束（行范围 3/5、列排除 4、角落 9、左右偏好 A）
+                 *   pairs   —— 双人关系（同桌 0/1、距离 0/1、相邻 6、同行 7、异行 8、斜角 B）
+                 * 概率规则在这里掷一次骰子；未命中则这条规则本次不登记。
+                 */
+                _buildRuleModel() {
+                    const model = { fixed: new Map(), singles: new Map(), pairs: new Map(), active: false };
+                    if (!this._rulesActive()) return model;
+                    model.active = true;
+                    const R = 7, C = 8;
+                    const known = new Set(this.students);
+                    const addSingle = (name, fn) => {
+                        if (!model.singles.has(name)) model.singles.set(name, []);
+                        model.singles.get(name).push(fn);
                     };
-                    const clearConstraints = (name) => { constraintMap.delete(name); };
-                    const passConstraints = (name, r, c) => {
-                        const arr = constraintMap.get(name);
-                        if (!arr) return true;
-                        return arr.every(fn => fn(r, c));
+                    const addPair = (a, b, fnA, fnB) => {
+                        if (!model.pairs.has(a)) model.pairs.set(a, []);
+                        model.pairs.get(a).push({ other: b, fn: fnA });
+                        if (!model.pairs.has(b)) model.pairs.set(b, []);
+                        model.pairs.get(b).push({ other: a, fn: fnB });
                     };
-                    const C_dist = (nb, lo, hi) => {
-                        ruleLocked.add(nb);
-                        return (r, c) => {
-                            const pb = posMap.get(nb);
-                            if (!pb) return false;
-                            const d = Math.abs(r - pb.r) + Math.abs(c - pb.c);
-                            return d >= lo && d <= hi;
-                        };
-                    };
-                    const C_rowBand = (rs, re) => (r, c) => r >= rs && r <= re;
-                    const C_colOutside = (cs, ce) => (r, c) => c < cs || c > ce;
-                    const C_colRange = (sc, ec) => (r, c) => c >= sc && c <= ec;
-                    const C_sameRow = (nb) => {
-                        ruleLocked.add(nb);
-                        return (r, c) => { const pb = posMap.get(nb); return !!pb && pb.r === r; };
-                    };
-                    const C_diffRow = (nb) => {
-                        ruleLocked.add(nb);
-                        return (r, c) => { const pb = posMap.get(nb); return !!pb && pb.r !== r; };
-                    };
-                    // 斜角（甲相对乙）：|Δ行|=1 且 |Δ列|=1
-                    //   dir   : 'F' 甲在乙前方（行号小，靠讲台）| 'K' 甲在乙后方（行号大）| null 不限
-                    //   aisle : 'S' 甲与乙在同一张课桌里（不跨过道）| 'X' 必须跨过道 | null 不限
-                    // 同一张桌 = 两列属于 DESK_PAIRS 中的同一张双人桌（(1,2) 或 (7,8)）；
-                    // 中间 3~6 列是单人座，任何斜角都算"跨过道"。
-                    // 纯位置判据（不读 posMap），便于"先把乙摆到某处再验证甲"。
                     const diagMatch = (r, c, pr, pc, dir, aisle) => {
                         const dr = r - pr, dc = c - pc;
                         if (dr !== 1 && dr !== -1) return false;
@@ -2337,237 +2256,125 @@
                         }
                         return true;
                     };
-                    const C_diag = (nb, dir, aisle) => {
-                        ruleLocked.add(nb);
-                        return (r, c) => {
-                            const pb = posMap.get(nb);
-                            return !!pb && diagMatch(r, c, pb.r, pb.c, dir, aisle);
-                        };
-                    };
-                    const flipDiagDir = (dir) => (dir === 'F' ? 'K' : dir === 'K' ? 'F' : dir);
-                    const C_corner = () => (r, c) => (r === 0 || r === R - 1) && (c === 0 || c === C - 1);
-                    // 同桌：同一行，且两列属于同一张双人桌（布局 12|3|4|5|6|78）
-                    // 0 基只有 (0,1)、(6,7) 两对；第 2~5 列是单人座，没有同桌。
-                    // fn.deskPartner 记录"和谁同桌"，模式 B 的 ③b（整桌搬迁）靠它识别"被同桌规则钉死"
-                    const C_desk = (nb) => {
-                        ruleLocked.add(nb);
-                        const fn = (r, c) => {
-                            const pb = posMap.get(nb);
-                            if (!pb) return false;
-                            return r === pb.r && isSameDesk(c, pb.c);
-                        };
-                        fn.deskPartner = nb;
-                        return fn;
+                    const flipDir = (d) => (d === 'F' ? 'K' : d === 'K' ? 'F' : d);
+                    const makeDist = (lo, hi) => (r, c, p) => {
+                        const d = Math.abs(r - p.r) + Math.abs(c - p.c);
+                        return d >= lo && d <= hi;
                     };
 
-                    // 双人关系（距离/相邻/同行/异行/斜角）都是对称的：约束同时登记给双方，
-                    // 这样后一条规则移动"另一个人"时也不会破坏前一对关系。
-                    // makeFn(对方姓名, 是否反向)：对称关系忽略第二参数；有方向的斜角用它把
-                    // "前/后"取反（甲要在乙前方 ⟺ 乙要在甲后方）。
-                    const addPairConstraint = (a, b, makeFn) => {
-                        addConstraint(a, makeFn(b, false));
-                        addConstraint(b, makeFn(a, true));
-                    };
+                    // ── 第一遍：模式 2 固定座位（无条件、最高优先级；同一座位后写覆盖先写）──
+                    for (const rule of this.rules) {
+                        if (!rule || rule.length !== 4 || rule[0] !== '2') continue;
+                        const name = rule[1], tr = parseInt(rule[2]), tc = parseInt(rule[3]);
+                        if (!known.has(name) || isNaN(tr) || isNaN(tc) || tr < 0 || tr >= R || tc < 0 || tc >= C) continue;
+                        for (const entry of Array.from(model.fixed)) {
+                            if (entry[1].r === tr && entry[1].c === tc && entry[0] !== name) model.fixed.delete(entry[0]);
+                        }
+                        model.fixed.set(name, { r: tr, c: tc });
+                    }
+                    const isFixed = (name) => model.fixed.has(name);
 
+                    // ── 第二遍：其余规则 → 约束（固定座位的同学跳过单人约束，与旧逻辑一致）──
                     for (const rule of this.rules) {
                         if (!rule || rule.length < 3 || rule.length > 7) continue;
                         const modeId = rule[0];
+                        if (modeId === '2') continue;
 
-                        // === 模式 '2'：固定座位（无条件，最高优先级；交换后清除双方约束）===
-                        if (modeId === '2') {
-                            if (rule.length !== 4) continue;
-                            const name = rule[1], tr = parseInt(rule[2]), tc = parseInt(rule[3]);
-                            if (isNaN(tr) || isNaN(tc)) continue;
-                            const pos = posMap.get(name);
-                            if (!pos || (pos.r === tr && pos.c === tc)) continue;
-                            const occ = this.ans[tr][tc];
-                            this._swapSeats(pos.r, pos.c, tr, tc, posMap);
-                            clearConstraints(name);
-                            if (occ && occ !== ' ') clearConstraints(occ);
-                            continue;
-                        }
-
-                        // === 模式 '3'：概率行调整 (3 name prob% | 3 name rowMin rowMax prob%) ===
+                        // 3：概率行 / 指定行（1 基闭区间）
                         if (modeId === '3') {
                             if (rule.length !== 3 && rule.length !== 5) continue;
                             const name = rule[1];
+                            if (!known.has(name) || isFixed(name)) continue;
                             let rMin = 4, rMax = 6, probVal;
                             if (rule.length === 3) probVal = parseInt(rule[2]);
                             else {
                                 rMin = parseInt(rule[2]) - 1; rMax = parseInt(rule[3]) - 1; probVal = parseInt(rule[4]);
                                 if (isNaN(rMin) || isNaN(rMax) || rMin < 0 || rMax >= R || rMin > rMax) continue;
                             }
-                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || rng() * 100 >= probVal) continue;
-                            const pos = posMap.get(name);
-                            if (!pos || fixedSeats.has(name)) continue;
-                            const satisfied = (pos.r >= rMin && pos.r <= rMax);
-                            if (!satisfied) {
-                                const cands = [];
-                                for (let r = rMin; r <= rMax; r++)
-                                    for (let c = 0; c < C; c++)
-                                        if ((r !== pos.r || c !== pos.c) && passConstraints(name, r, c)) cands.push({ r, c });
-                                const avail = this._tryCollectAvailable(cands, name, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                                if (this._pickAndSwap(avail, pos.r, pos.c, posMap, protectedByRule3)) addConstraint(name, C_rowBand(rMin, rMax));
-                            } else {
-                                addConstraint(name, C_rowBand(rMin, rMax));
-                            }
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            addSingle(name, (r) => r >= rMin && r <= rMax);
                             continue;
                         }
-
-                        // === 模式 '4'：列排除 (4 name colStart colEnd [prob%]) ===
+                        // 4：列排除（1 基闭区间）
                         if (modeId === '4') {
                             if (rule.length !== 4 && rule.length !== 5) continue;
                             const name = rule[1], cs = parseInt(rule[2]), ce = parseInt(rule[3]);
-                            let probVal = rule.length === 5 ? parseInt(rule[4]) : 100;
-                            if (isNaN(cs) || isNaN(ce) || cs < 1 || ce > C || cs > ce || isNaN(probVal) || probVal < 0 || probVal > 100) continue;
-                            if (rng() * 100 >= probVal) continue;
-                            const pos = posMap.get(name);
-                            if (!pos || fixedSeats.has(name)) continue;
-                            const satisfied = (pos.c < cs - 1 || pos.c > ce - 1);
-                            if (!satisfied) {
-                                const cands = [];
-                                for (let r = 0; r < R; r++)
-                                    for (let c = 0; c < C; c++)
-                                        if ((c < cs - 1 || c > ce - 1) && (r !== pos.r || c !== pos.c) && passConstraints(name, r, c)) cands.push({ r, c });
-                                const avail = this._tryCollectAvailable(cands, name, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                                if (this._pickAndSwap(avail, pos.r, pos.c, posMap, protectedByDistance)) addConstraint(name, C_colOutside(cs - 1, ce - 1));
-                            } else {
-                                addConstraint(name, C_colOutside(cs - 1, ce - 1));
-                            }
+                            const probVal = rule.length === 5 ? parseInt(rule[4]) : 100;
+                            if (!known.has(name) || isFixed(name)) continue;
+                            if (isNaN(cs) || isNaN(ce) || cs < 1 || ce > C || cs > ce) continue;
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            addSingle(name, (r, c) => c < cs - 1 || c > ce - 1);
                             continue;
                         }
-
-                        // === 模式 '5'：行范围 (5 name rowMin rowMax [prob%]) ===
+                        // 5：行范围（1 基闭区间）
                         if (modeId === '5') {
                             if (rule.length !== 4 && rule.length !== 5) continue;
                             const name = rule[1], rs = parseInt(rule[2]) - 1, re = parseInt(rule[3]) - 1;
-                            let probVal = rule.length === 5 ? parseInt(rule[4]) : 100;
-                            if (isNaN(rs) || isNaN(re) || rs < 0 || re >= R || rs > re || isNaN(probVal) || probVal < 0 || probVal > 100) continue;
-                            if (rng() * 100 >= probVal) continue;
-                            const pos = posMap.get(name);
-                            if (!pos || fixedSeats.has(name)) continue;
-                            const satisfied = (pos.r >= rs && pos.r <= re);
-                            if (!satisfied) {
-                                const cands = [];
-                                for (let r = rs; r <= re; r++)
-                                    for (let c = 0; c < C; c++)
-                                        if ((r !== pos.r || c !== pos.c) && passConstraints(name, r, c)) cands.push({ r, c });
-                                const avail = this._tryCollectAvailable(cands, name, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                                if (this._pickAndSwap(avail, pos.r, pos.c, posMap, protectedByDistance)) addConstraint(name, C_rowBand(rs, re));
-                            } else {
-                                addConstraint(name, C_rowBand(rs, re));
-                            }
+                            const probVal = rule.length === 5 ? parseInt(rule[4]) : 100;
+                            if (!known.has(name) || isFixed(name)) continue;
+                            if (isNaN(rs) || isNaN(re) || rs < 0 || re >= R || rs > re) continue;
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            addSingle(name, (r) => r >= rs && r <= re);
                             continue;
                         }
-
-                        // === 模式 '6'：必须相邻（曼哈顿距离=1）(6 name1 name2 [prob%]) ===
+                        // 6：必须相邻（曼哈顿距离 = 1）
                         if (modeId === '6') {
                             if (rule.length !== 3 && rule.length !== 4) continue;
                             const n1 = rule[1], n2 = rule[2];
-                            let probVal = rule.length === 4 ? parseInt(rule[3]) : 100;
-                            if (n1 === n2 || isNaN(probVal) || probVal < 0 || probVal > 100 || rng() * 100 >= probVal) continue;
-                            const p1 = posMap.get(n1), p2 = posMap.get(n2);
-                            if (!p1 || !p2 || fixedSeats.has(n1)) continue;
-                            const satisfied = (Math.abs(p1.r - p2.r) + Math.abs(p1.c - p2.c) === 1);
-                            if (!satisfied) {
-                                const cands = [];
-                                for (let r = 0; r < R; r++)
-                                    for (let c = 0; c < C; c++)
-                                        if ((r !== p2.r || c !== p2.c) && Math.abs(r - p2.r) + Math.abs(c - p2.c) === 1 && passConstraints(n1, r, c))
-                                            cands.push({ r, c });
-                                const avail = this._tryCollectAvailable(cands, n1, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                                if (this._pickAndSwap(avail, p1.r, p1.c, posMap, protectedByDistance)) addPairConstraint(n1, n2, (x) => C_dist(x, 1, 1));
-                            } else {
-                                addPairConstraint(n1, n2, (x) => C_dist(x, 1, 1));
-                            }
+                            const probVal = rule.length === 4 ? parseInt(rule[3]) : 100;
+                            if (n1 === n2 || !known.has(n1) || !known.has(n2)) continue;
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            const fn = makeDist(1, 1);
+                            addPair(n1, n2, fn, fn);
                             continue;
                         }
-
-                        // === 模式 '7'：必须同行 (7 name1 name2 [prob%]) ===
+                        // 7：必须同行
                         if (modeId === '7') {
                             if (rule.length !== 3 && rule.length !== 4) continue;
                             const n1 = rule[1], n2 = rule[2];
-                            let probVal = rule.length === 4 ? parseInt(rule[3]) : 100;
-                            if (n1 === n2 || isNaN(probVal) || probVal < 0 || probVal > 100 || rng() * 100 >= probVal) continue;
-                            const p1 = posMap.get(n1), p2 = posMap.get(n2);
-                            if (!p1 || !p2 || fixedSeats.has(n1)) continue;
-                            if (p1.r === p2.r) { addPairConstraint(n1, n2, (x) => C_sameRow(x)); continue; }
-                            const cands = [];
-                            for (let c = 0; c < C; c++)
-                                if (c !== p2.c && passConstraints(n1, p2.r, c)) cands.push({ r: p2.r, c });
-                            const avail = this._tryCollectAvailable(cands, n1, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                            if (this._pickAndSwap(avail, p1.r, p1.c, posMap, protectedByDistance)) addPairConstraint(n1, n2, (x) => C_sameRow(x));
+                            const probVal = rule.length === 4 ? parseInt(rule[3]) : 100;
+                            if (n1 === n2 || !known.has(n1) || !known.has(n2)) continue;
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            const sameRow = (r, c, p) => r === p.r;
+                            addPair(n1, n2, sameRow, sameRow);
                             continue;
                         }
-
-                        // === 模式 '8'：必须不同行 (8 name1 name2 [prob%]) ===
+                        // 8：必须不同行
                         if (modeId === '8') {
                             if (rule.length !== 3 && rule.length !== 4) continue;
                             const n1 = rule[1], n2 = rule[2];
-                            let probVal = rule.length === 4 ? parseInt(rule[3]) : 100;
-                            if (n1 === n2 || isNaN(probVal) || probVal < 0 || probVal > 100 || rng() * 100 >= probVal) continue;
-                            const p1 = posMap.get(n1), p2 = posMap.get(n2);
-                            if (!p1 || !p2 || fixedSeats.has(n1)) continue;
-                            if (p1.r !== p2.r) { addPairConstraint(n1, n2, (x) => C_diffRow(x)); continue; }
-                            const cands = [];
-                            for (let r = 0; r < R; r++)
-                                for (let c = 0; c < C; c++)
-                                    if (r !== p2.r && (r !== p1.r || c !== p1.c) && passConstraints(n1, r, c)) cands.push({ r, c });
-                            const avail = this._tryCollectAvailable(cands, n1, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                            if (this._pickAndSwap(avail, p1.r, p1.c, posMap, protectedByDistance)) addPairConstraint(n1, n2, (x) => C_diffRow(x));
+                            const probVal = rule.length === 4 ? parseInt(rule[3]) : 100;
+                            if (n1 === n2 || !known.has(n1) || !known.has(n2)) continue;
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            const diffRow = (r, c, p) => r !== p.r;
+                            addPair(n1, n2, diffRow, diffRow);
                             continue;
                         }
-
-                        // === 模式 '9'：角落座位偏好 (9 name [prob%]) ===
+                        // 9：角落
                         if (modeId === '9') {
                             if (rule.length !== 2 && rule.length !== 3) continue;
                             const name = rule[1];
-                            let probVal = rule.length === 3 ? parseInt(rule[2]) : 100;
-                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || rng() * 100 >= probVal) continue;
-                            const pos = posMap.get(name);
-                            if (!pos || fixedSeats.has(name)) continue;
-                            const corners = [{ r: 0, c: 0 }, { r: 0, c: C - 1 }, { r: R - 1, c: 0 }, { r: R - 1, c: C - 1 }];
-                            const isCorner = corners.some(k => k.r === pos.r && k.c === pos.c);
-                            if (isCorner) { addConstraint(name, C_corner()); continue; }
-                            // 同样要服从此人已登记的约束（否则会把前一条规则摆好的人又挪坏）
-                            const cornerCands = corners.filter(k => passConstraints(name, k.r, k.c));
-                            const avail = this._tryCollectAvailable(cornerCands, name, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                            if (this._pickAndSwap(avail, pos.r, pos.c, posMap, protectedByDistance)) addConstraint(name, C_corner());
+                            const probVal = rule.length === 3 ? parseInt(rule[2]) : 100;
+                            if (!known.has(name) || isFixed(name)) continue;
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            addSingle(name, (r, c) => (r === 0 || r === R - 1) && (c === 0 || c === C - 1));
                             continue;
                         }
-
-                        // === 模式 'A'：左右偏好 (A name [L|R] [prob%]) ===
+                        // A：左右偏好
                         if (modeId === 'A') {
                             if (rule.length !== 2 && rule.length !== 3 && rule.length !== 4) continue;
                             const name = rule[1];
-                            let side = rule.length >= 3 && (rule[2] === 'L' || rule[2] === 'R') ? rule[2] : null;
+                            const side = (rule.length >= 3 && (rule[2] === 'L' || rule[2] === 'R')) ? rule[2] : null;
                             let probVal = 100;
                             if (side && rule.length === 4) probVal = parseInt(rule[3]);
                             else if (!side && rule.length === 3) probVal = parseInt(rule[2]);
-                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || rng() * 100 >= probVal) continue;
-                            const pos = posMap.get(name);
-                            if (!pos || fixedSeats.has(name)) continue;
-                            const sc = side === 'L' ? 0 : side === 'R' ? Math.ceil(C / 2) : null;
-                            const ec = side === 'L' ? Math.floor(C / 2) - 1 : side === 'R' ? C - 1 : null;
-                            const satisfied = (side === 'L' && pos.c < C / 2) || (side === 'R' && pos.c >= C / 2);
-                            if (satisfied) { if (side) addConstraint(name, C_colRange(sc, ec)); continue; }
-                            const cands = [];
-                            for (let r = 0; r < R; r++) {
-                                if (sc !== null) { for (let c = sc; c <= ec; c++) { if ((r !== pos.r || c !== pos.c) && passConstraints(name, r, c)) cands.push({ r, c }); } }
-                                else { for (let c = 0; c < C; c++) { if (c !== pos.c && (r !== pos.r || c !== pos.c) && passConstraints(name, r, c)) cands.push({ r, c }); } }
-                            }
-                            const avail = this._tryCollectAvailable(cands, name, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                            if (this._pickAndSwap(avail, pos.r, pos.c, posMap, protectedByDistance) && side) addConstraint(name, C_colRange(sc, ec));
+                            if (!known.has(name) || isFixed(name)) continue;
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            if (side === 'L') addSingle(name, (r, c) => c < C / 2);
+                            else if (side === 'R') addSingle(name, (r, c) => c >= C / 2);
                             continue;
                         }
-
-                        // === 模式 'B'：斜角 (B 甲 乙 [前|后] [同|跨] [prob%]) ===
-                        // 甲必须坐在乙的斜对角 4 格之一，可再细指定：
-                        //   前 / 后 —— 甲在乙的前一排（行号小、靠讲台）还是后一排；
-                        //   同 / 跨 —— 甲与乙是否在同一条过道两侧：
-                        //              同 = 同一张课桌里（前后桌斜角，不跨过道，4 格中去掉 2 格）
-                        //              跨 = 必须跨过道（另一张课桌的斜角）
-                        // 两个选项都可省略（= 不限），顺序任意，"任/任意/-" 显式表示不限，概率可写任意位置。
+                        // B：斜角（可加 前/后、同/跨）
                         if (modeId === 'B') {
                             if (rule.length < 3 || rule.length > 6) continue;
                             const n1 = rule[1], n2 = rule[2];
@@ -2580,224 +2387,66 @@
                                 badToken = true;
                                 break;
                             }
-                            if (badToken) continue;
-                            if (n1 === n2 || isNaN(probVal) || probVal < 0 || probVal > 100 || rng() * 100 >= probVal) continue;
-                            const p1 = posMap.get(n1), p2 = posMap.get(n2);
-                            if (!p1 || !p2) continue;
-                            // 甲被固定时不动甲，但仍可以移动乙来满足这段关系（②/③ 会接手）
-                            const aLocked = fixedSeats.has(n1);
-                            // 甲相对乙的判据；乙相对甲时方向取反（前/后互换），过道要求不变
-                            const makeDiag = (other, rev) => C_diag(other, rev ? flipDiagDir(dir) : dir, aisle);
-                            if (diagMatch(p1.r, p1.c, p2.r, p2.c, dir, aisle)) { addPairConstraint(n1, n2, makeDiag); continue; }
-                            // 以 (pr,pc) 为乙的位置、取甲的斜角候选格（同时不违反甲已有约束）
-                            const diagCells = (pr, pc, d, mover) => {
-                                const list = [];
-                                for (let rr = pr - 1; rr <= pr + 1; rr += 2)
-                                    for (let cc = pc - 1; cc <= pc + 1; cc += 2)
-                                        if (rr >= 0 && rr < R && cc >= 0 && cc < C && diagMatch(rr, cc, pr, pc, d, aisle) && passConstraints(mover, rr, cc))
-                                            list.push({ r: rr, c: cc });
-                                return list;
-                            };
-                            // ① 把甲挪到乙的斜角位（甲被固定时跳过这一步）
-                            let done = false;
-                            if (!aLocked) {
-                                const avail1 = this._tryCollectAvailable(diagCells(p2.r, p2.c, dir, n1), n1, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                                if (this._pickAndSwap(avail1, p1.r, p1.c, posMap, protectedByDistance)) done = true;
-                            }
-                            // ② 指定更细时候选格可能只剩 1 个、又被别人占着：改成把乙摆到甲的反向斜角位
-                            if (!done && !fixedSeats.has(n2)) {
-                                const avail2 = this._tryCollectAvailable(diagCells(p1.r, p1.c, flipDiagDir(dir), n2), n2, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                                if (this._pickAndSwap(avail2, p2.r, p2.c, posMap, protectedByDistance)) done = true;
-                            }
-                            // ③ / ③b：整体搬迁（乙在讲台那一排/最后一排时"前方/后方"根本不存在）
-                            if (!done && !fixedSeats.has(n1) && !fixedSeats.has(n2)) {
-                                const samePos = (a, b) => !!a && !!b && a.r === b.r && a.c === b.c;
-                                const canTake = (occ) => !occ || occ === ' ' || occ === n1 || occ === n2 ||
-                                    (!ruleLocked.has(occ) && !protectedByRule3.has(occ) && !protectedByDistance.has(occ) && !fixedSeats.has(occ));
-                                const shuffleList = (list) => {
-                                    for (let i = list.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [list[i], list[j]] = [list[j], list[i]]; }
-                                    return list;
-                                };
-                                // ③ 给乙另找一个座位，再把甲摆到它的斜角位
-                                //    （甲的落点允许正好是乙的旧座位：先挪甲时乙会被换到甲原位，随后再挪乙，位置由 posMap 跟踪）
-                                const allSeats = [];
-                                for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) allSeats.push({ r, c });
-                                const combos = [];
-                                for (const tb of shuffleList(allSeats)) {
-                                    if (samePos(tb, p2)) continue;   // 乙原地不动的情况 ① 已试过
-                                    if (!passConstraints(n2, tb.r, tb.c) || !canTake(this.ans[tb.r][tb.c])) continue;
-                                    for (const ta of diagCells(tb.r, tb.c, dir, n1)) {
-                                        if (!canTake(this.ans[ta.r][ta.c])) continue;
-                                        combos.push({ ta, tb });
-                                        break;
-                                    }
-                                    if (combos.length >= 40) break;
-                                }
-                                let pool = combos;
-                                if (this._repeatGuard && combos.length > 1) {
-                                    const pref = combos.filter(k => this._repeatCost(this._repeatGuard, n1, k.ta.r, k.ta.c)
-                                        + this._repeatCost(this._repeatGuard, n2, k.tb.r, k.tb.c) < 40);
-                                    if (pref.length) pool = pref;
-                                }
-                                if (pool.length) {
-                                    const pick = pool[Math.floor(rng() * pool.length)];
-                                    this._moveSeat(n1, pick.ta, posMap);
-                                    this._moveSeat(n2, pick.tb, posMap);
-                                    protectedByDistance.add(n1);
-                                    protectedByDistance.add(n2);
-                                    done = true;
-                                }
-                                // ③b 乙被"同桌规则"钉死（只能待在自己的桌上）时：连桌子一起换
-                                //    —— 先把同桌挪到目标桌的另一侧，乙跟着过去，再把甲摆到斜角位
-                                if (!done) {
-                                    // 乙只有在双人桌（1-2 / 7-8）上才可能被"同桌规则"钉死；单人座没有同桌位
-                                    const partnerCol = deskPartnerOf(p2.c);
-                                    const pp = partnerCol === null ? null : { r: p2.r, c: partnerCol };
-                                    const partner = pp ? this.ans[pp.r][pp.c] : ' ';
-                                    // 只在乙真的被"同桌规则"钉在这张桌子上时才整桌搬迁
-                                    const deskPinned = (constraintMap.get(n2) || []).some(f => f && f.deskPartner === partner);
-                                    if (partnerCol !== null && deskPinned && partner !== ' ' && partner !== n1 && !fixedSeats.has(partner)) {
-                                        const side = p2.c > partnerCol ? 1 : 0;   // 1 = 乙在右座
-                                        const desks = [];
-                                        for (let r = 0; r < R; r++) for (const [a, b] of DESK_PAIRS) desks.push({ r, a, b });
-                                        const combos2 = [];
-                                        for (const d of shuffleList(desks)) {
-                                            const nb = { r: d.r, c: side === 1 ? d.b : d.a };
-                                            const np = { r: d.r, c: side === 1 ? d.a : d.b };
-                                            if (samePos(nb, p1) || samePos(np, p1) || samePos(nb, p2) || samePos(np, p2) || samePos(np, pp)) continue;
-                                            // 虚拟地把两人都放到目标桌，检查双方的全部约束（同桌约束是双向登记的）
-                                            const oldB = posMap.get(n2), oldPartner = posMap.get(partner);
-                                            posMap.set(partner, np);
-                                            posMap.set(n2, nb);
-                                            const okBoth = passConstraints(partner, np.r, np.c) && passConstraints(n2, nb.r, nb.c);
-                                            posMap.set(partner, oldPartner);
-                                            posMap.set(n2, oldB);
-                                            if (!okBoth) continue;
-                                            if (!canTake(this.ans[np.r][np.c]) || !canTake(this.ans[nb.r][nb.c])) continue;
-                                            for (const ta of diagCells(nb.r, nb.c, dir, n1)) {
-                                                if (samePos(ta, p1) || samePos(ta, p2) || samePos(ta, pp) || samePos(ta, nb) || samePos(ta, np)) continue;
-                                                if (!canTake(this.ans[ta.r][ta.c])) continue;
-                                                combos2.push({ ta, nb, np, partner });
-                                                break;
-                                            }
-                                            if (combos2.length >= 30) break;
-                                        }
-                                        if (combos2.length) {
-                                            let pool2 = combos2;
-                                            if (this._repeatGuard && combos2.length > 1) {
-                                                const pref = combos2.filter(k =>
-                                                    this._repeatCost(this._repeatGuard, n1, k.ta.r, k.ta.c)
-                                                    + this._repeatCost(this._repeatGuard, n2, k.nb.r, k.nb.c)
-                                                    + this._repeatCost(this._repeatGuard, k.partner, k.np.r, k.np.c) < 60);
-                                                if (pref.length) pool2 = pref;
-                                            }
-                                            const pick = pool2[Math.floor(rng() * pool2.length)];
-                                            this._moveSeat(pick.partner, pick.np, posMap);
-                                            this._moveSeat(n2, pick.nb, posMap);
-                                            this._moveSeat(n1, pick.ta, posMap);
-                                            if (passConstraints(n1, pick.ta.r, pick.ta.c) && passConstraints(n2, pick.nb.r, pick.nb.c)) {
-                                                protectedByDistance.add(n1);
-                                                protectedByDistance.add(n2);
-                                                done = true;
-                                            } else {
-                                                // 极端情况下（被搬迁者之间存在约束引用）回滚，保持原状
-                                                this._moveSeat(n1, p1, posMap);
-                                                this._moveSeat(n2, p2, posMap);
-                                                this._moveSeat(pick.partner, pp, posMap);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if (done) addPairConstraint(n1, n2, makeDiag);
+                            if (badToken || n1 === n2 || !known.has(n1) || !known.has(n2)) continue;
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            addPair(n1, n2,
+                                (r, c, p) => diagMatch(r, c, p.r, p.c, dir, aisle),
+                                (r, c, p) => diagMatch(r, c, p.r, p.c, flipDir(dir), aisle));
                             continue;
                         }
-
-                        // === 模式 '0' / '1'（只写两个名字）：必须同桌 ===
-                        // 教室布局 12|3|4|5|6|78：只有 (1,2)、(7,8) 是双人桌（0 基 (0,1)、(6,7)），
-                        // 第 3~6 列是单人座，没有同桌；过道在 2|3、3|4、4|5、5|6、6|7 之间。
-                        // 依次尝试：① 让甲坐到乙的同桌位 ② 让乙坐到甲的同桌位 ③ 另找一张空桌让两人一起搬过去
+                        // 0 / 1：只写两个名字 → 必须同桌
                         if ((modeId === '0' || modeId === '1') && rule.length === 3) {
                             const n1 = rule[1], n2 = rule[2];
-                            if (n1 === n2) continue;
-                            const p1 = posMap.get(n1), p2 = posMap.get(n2);
-                            if (!p1 || !p2) continue;
-                            if (p1.r === p2.r && isSameDesk(p1.c, p2.c)) {
-                                addPairConstraint(n1, n2, (x) => C_desk(x));
-                                continue;
-                            }
-                            let done = false;
-                            // ① / ② 谁方便谁坐过去（对方固定座位时只有一种选择）
-                            const moveToMate = (mover, anchor) => {
-                                if (fixedSeats.has(mover)) return false;
-                                const pm = posMap.get(mover), pa = posMap.get(anchor);
-                                const tc = deskPartnerOf(pa.c);
-                                if (tc === null) return false;   // 对方在单人座，没有同桌位可坐
-                                const tr = pa.r;
-                                if (!passConstraints(mover, tr, tc)) return false;
-                                const avail = this._tryCollectAvailable([{ r: tr, c: tc }], mover, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                                return this._pickAndSwap(avail, pm.r, pm.c, posMap, protectedByDistance);
-                            };
-                            done = moveToMate(n1, n2) || moveToMate(n2, n1);
-                            // ③ 两个同桌位都被占用时：随机找一张双人桌，把两人一起搬过去
-                            if (!done && !fixedSeats.has(n1) && !fixedSeats.has(n2)) {
-                                const desks = [];
-                                for (let r = 0; r < R; r++) for (const [a, b] of DESK_PAIRS) desks.push({ r, a, b });
-                                for (let i = desks.length - 1; i > 0; i--) {
-                                    const j = Math.floor(rng() * (i + 1));
-                                    [desks[i], desks[j]] = [desks[j], desks[i]];
-                                }
-                                const canTake = (occ, a, b) => !occ || occ === ' ' || occ === a || occ === b ||
-                                    (!protectedByRule3.has(occ) && !protectedByDistance.has(occ) && !constraintMap.has(occ) && !fixedSeats.has(occ));
-                                for (const d of desks) {
-                                    const s1 = { r: d.r, c: d.a }, s2 = { r: d.r, c: d.b };
-                                    // 两种分配都试：甲左乙右 / 甲右乙左
-                                    for (const [ma, ta, mb, tb] of [[n1, s1, n2, s2], [n1, s2, n2, s1]]) {
-                                        if (!canTake(this.ans[ta.r][ta.c], ma, mb)) continue;
-                                        if (!canTake(this.ans[tb.r][tb.c], ma, mb)) continue;
-                                        if (!passConstraints(ma, ta.r, ta.c) || !passConstraints(mb, tb.r, tb.c)) continue;
-                                        this._moveSeat(ma, ta, posMap);
-                                        this._moveSeat(mb, tb, posMap);
-                                        protectedByDistance.add(ma);
-                                        protectedByDistance.add(mb);
-                                        done = true;
-                                        break;
-                                    }
-                                    if (done) break;
-                                }
-                            }
-                            if (done) addPairConstraint(n1, n2, (x) => C_desk(x));
+                            if (n1 === n2 || !known.has(n1) || !known.has(n2)) continue;
+                            const sameDesk = (r, c, p) => r === p.r && isSameDesk(c, p.c);
+                            addPair(n1, n2, sameDesk, sameDesk);
                             continue;
                         }
-
-                        // === 模式 '1'：距离约束 (1 name1 name2 [prob%] | minDist maxDist [prob%]) ===
-                        if (modeId === '1' || modeId === '0') {
-                            if (rule.length !== 3 && rule.length !== 4 && rule.length !== 5 && rule.length !== 6) continue;
+                        // 0 / 1：距离约束
+                        if (modeId === '0' || modeId === '1') {
+                            if (rule.length !== 4 && rule.length !== 5 && rule.length !== 6) continue;
                             const n1 = rule[1], n2 = rule[2];
-                            if (n1 === n2) continue;
+                            if (n1 === n2 || !known.has(n1) || !known.has(n2)) continue;
                             let minD = modeId === '0' ? 2 : 1, maxD = modeId === '0' ? 99 : 2, probVal = 100;
                             if (rule.length === 4) probVal = parseInt(rule[3]);
                             else if (rule.length === 5) { minD = parseInt(rule[3]); maxD = parseInt(rule[4]); }
-                            else if (rule.length === 6) { minD = parseInt(rule[3]); maxD = parseInt(rule[4]); probVal = parseInt(rule[5]); if (isNaN(minD)) minD = 1; if (isNaN(maxD)) maxD = 2; }
+                            else {
+                                minD = parseInt(rule[3]); maxD = parseInt(rule[4]); probVal = parseInt(rule[5]);
+                                if (isNaN(minD)) minD = 1;
+                                if (isNaN(maxD)) maxD = 2;
+                            }
                             if (isNaN(minD) || isNaN(maxD) || minD < 0 || maxD > 99 || minD > maxD) continue;
-                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || rng() * 100 >= probVal) continue;
-                            const p1 = posMap.get(n1), p2 = posMap.get(n2);
-                            if (!p1 || !p2 || fixedSeats.has(n1)) continue;
-                            const dist = Math.abs(p1.r - p2.r) + Math.abs(p1.c - p2.c);
-                            const satisfied = dist >= minD && dist <= maxD;
-                            if (satisfied) { addPairConstraint(n1, n2, (x) => C_dist(x, minD, maxD)); continue; }
-                            const cands = [];
-                            for (let r = 0; r < R; r++)
-                                for (let c = 0; c < C; c++) {
-                                    if (r === p2.r && c === p2.c) continue;
-                                    const d = Math.abs(r - p2.r) + Math.abs(c - p2.c);
-                                    if (d >= minD && d <= maxD && passConstraints(n1, r, c)) cands.push({ r, c });
-                                }
-                            const avail = this._tryCollectAvailable(cands, n1, posMap, fixedSeats, protectedByRule3, protectedByDistance, constraintMap);
-                            if (this._pickAndSwap(avail, p1.r, p1.c, posMap, protectedByDistance)) addPairConstraint(n1, n2, (x) => C_dist(x, minD, maxD));
+                            if (isNaN(probVal) || probVal < 0 || probVal > 100 || cryptoRandom() * 100 >= probVal) continue;
+                            const fn = makeDist(minD, maxD);
+                            addPair(n1, n2, fn, fn);
                             continue;
                         }
                     }
+                    return model;
+                }
+
+                // 生成后的自检文案（对比历史，说明本次是否还有重复/邻座/熟人扎堆）
+                _repeatCheckText() {
+                    const guard = this._repeatGuard;
+                    if (!guard) return '📌 反重复：首次运行，已建立本周基准座位（下周起自动避开旧座位与邻座）';
+                    let exact = 0, near = 0, around = 0, edgeBad = 0, frontBad = 0, checked = 0;
+                    for (let r = 0; r < 7; r++) {
+                        for (let c = 0; c < 8; c++) {
+                            const n = this.ans[r][c];
+                            if (!n || n === ' ') continue;
+                            checked++;
+                            const info = guard.byName.get(n);
+                            if (!info) continue;
+                            const key = r + ',' + c;
+                            if (info.exact.has(key)) exact++;
+                            else if (info.near.has(key)) near++;
+                            else if (this._hasOldNeighbor(info, r, c)) around++;
+                            if (info.edge2 && (c < 2 || c > 5)) edgeBad++;
+                            if (info.front2 && (r < 4 || r > 6)) frontBad++;
+                        }
+                    }
+                    return `📌 反重复检查（${checked} 人）：坐回原座位 ${exact} 人 · 仍在邻座 ${near} 人 · 周围同学与上次相同 ${around} 人`
+                        + ` · 连续靠窗未坐中间 ${edgeBad} 人 · 连续前三排未坐后三排 ${frontBad} 人`;
                 }
 
                 // ---------- 更新座位显示 ----------
@@ -2916,7 +2565,7 @@
             // ============ 启动应用 ============
             new SeatAllocatorApp();
             console.log('iAxiom Placement System hyper version - Web Edition');
-            console.log('🔐 随机引擎: batch-256 crypto×时间熵 + 3轮 Fisher-Yates + uniqueRandomMatrix + 反重复修复(禁坐回最近4次座位/上次邻座)');
+            console.log('🔐 随机引擎: 逐人抽座（打乱名单→标记合法空位→随机抽选/回溯）+ 反重复（禁坐回最近两次座位、上次邻座、连续靠窗/前三排换位）');
         })();
     </script>
 
