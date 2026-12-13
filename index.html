@@ -1674,6 +1674,8 @@
                         singles: model.singles,
                         pairs: model.pairs,
                         levelOf: new Map(),             // 姓名 -> 最终用到的放宽等级
+                        // 固定座位 / 同桌规则锁定的人：座位被规则钉在靠墙列，与"连续靠窗必坐中间"天然冲突，按规则优先免除该条
+                        streakExempt: new Set([...model.fixed.keys(), ...model.deskPairs.flat()]),
                         stats: { relax: 0, levels: {} }
                     };
 
@@ -1687,17 +1689,20 @@
                     const active = order.slice(0, rows * cols);
                     const rank = new Map(order.map((n, i) => [n, i]));
 
-                    // ⑤ 第一轮：严格（不碰任何反重复硬约束）；失败再允许逐级放宽
-                    let ok = this._solveSeats(active, ctx, rank, false, 0, 2000);
+                    // ⑤ 第一轮：严格（不碰任何反重复硬约束）。
+                    //    规则生效时，固定座位/同桌等本身就会与反重复冲突，严格回溯几乎从不成功却很耗时，
+                    //    因此只在"本次不应用规则"时做严格回溯；其余情况直接进入快速贪心。
+                    let ok = false;
+                    if (!model.active) ok = this._solveSeats(active, ctx, rank, false, 0, 150);
                     if (!ok) {
                         // 第二轮：只放宽"反重复"，规则（固定座位/同桌/斜角…）仍然全部保留
                         this._resetPlacement(ctx);
-                        ok = this._solveSeats(active, ctx, rank, true, 4, 8000);
+                        ok = this._greedyMRV(active, ctx, rank, 4);
                     }
                     if (!ok) {
                         // 第三轮：规则实在无解时才妥协（先双人关系，再单人规则）
                         this._resetPlacement(ctx);
-                        ok = this._solveSeats(active, ctx, rank, true, 6, 2000);
+                        ok = this._greedyMRV(active, ctx, rank, 6);
                     }
                     if (!ok) this._greedyPlace(active, ctx, rank);
 
@@ -1710,6 +1715,7 @@
                     }
 
                     // ⑦ 统计与日志
+                    this._ruleLockedNames = ctx.streakExempt;
                     let maxLevel = 0, relaxedPeople = 0;
                     for (const lv of ctx.levelOf.values()) {
                         if (lv > maxLevel) maxLevel = lv;
@@ -1988,7 +1994,7 @@
                     const key = r + ',' + c;
                     if (level < 4 && info.exact.has(key)) return false;
                     if (level < 3 && info.near.has(key)) return false;
-                    if (level < 2) {
+                    if (level < 2 && !(ctx.streakExempt && ctx.streakExempt.has(name))) {
                         if (info.edge2 && (c < 2 || c > 5)) return false;    // 中间四列 = 第 3~6 列
                         if (info.front2 && (r < 4 || r > 6)) return false;   // 倒数三排 = 第 5~7 排
                     }
@@ -2122,6 +2128,18 @@
                     return { name: best, legal: bestLegal };
                 }
 
+                // 过滤出"放下 name 后，他的配对伙伴仍然有位置"的座位（没有双人规则时原样返回）
+                _pairSafeSeats(name, seats, ctx, maxLevel) {
+                    if (!ctx.pairs.has(name)) return seats;
+                    const safe = [];
+                    for (const seat of seats) {
+                        this._placeAt(name, seat, ctx);
+                        if (this._forwardCheck(name, ctx, maxLevel)) safe.push(seat);
+                        this._unplaceAt(name, seat, ctx);
+                    }
+                    return safe;
+                }
+
                 /**
                  * 前向检查：刚坐下的人只可能影响"上次的邻座"和"双人规则的另一半"，
                  * 若这些人里有人因此一个合法位置都不剩，就说明这步走不通，提前回退。
@@ -2155,7 +2173,9 @@
                         if (!pick.legal.length) {
                             return allowRelax ? this._placeRelaxed(name, ctx, dfs, budget, maxLevel) : false;
                         }
-                        const cands = this._rankCandidates(name, pick.legal, ctx, 18);
+                        const seats = this._pairSafeSeats(name, pick.legal, ctx, maxLevel);
+                        if (!seats.length) return false;
+                        const cands = this._rankCandidates(name, seats, ctx, 18);
                         for (const item of cands) {
                             if (budget.nodes >= budget.max) return false;
                             budget.nodes++;
@@ -2173,7 +2193,7 @@
                 // 该生在当前空位里没有任何"严格合法"位置时，按放宽等级 1→maxLevel 找位置
                 _placeRelaxed(name, ctx, dfs, budget, maxLevel) {
                     for (let level = 1; level <= maxLevel; level++) {
-                        const legal = this._legalSeats(name, ctx, level);
+                        const legal = this._pairSafeSeats(name, this._legalSeats(name, ctx, level), ctx, maxLevel);
                         if (!legal.length) continue;
                         const cands = this._rankCandidates(name, legal, ctx, 16);
                         for (const item of cands) {
@@ -2187,6 +2207,36 @@
                         }
                     }
                     return false;
+                }
+
+                /**
+                 * 贪心版逐人抽座：每步仍选"合法位置最少"的同学（同分按打乱顺序、双人规则优先），
+                 * 但他若没有"严格合法"的位置，就只对他一个人逐级放宽（不做深度回溯）。
+                 * 用于严格方案失败后的第二轮/第三轮：快、且规则仍然优先。
+                 */
+                _greedyMRV(active, ctx, rank, maxLevel) {
+                    while (this._hasEmptySeat()) {
+                        const pick = this._bestUnplaced(active, ctx, rank);
+                        if (!pick.name) return true;                 // 所有人都已落座
+                        const name = pick.name;
+                        const safe = this._pairSafeSeats(name, pick.legal, ctx, maxLevel);
+                        if (safe.length) {
+                            this._placeAt(name, this._drawSeat(name, safe, ctx), ctx);
+                            ctx.levelOf.set(name, 0);
+                            continue;
+                        }
+                        let placed = false;
+                        for (let level = 1; level <= maxLevel && !placed; level++) {
+                            const legal = this._pairSafeSeats(name, this._legalSeats(name, ctx, level), ctx, maxLevel);
+                            if (!legal.length) continue;
+                            this._placeAt(name, this._drawSeat(name, legal, ctx), ctx);
+                            ctx.levelOf.set(name, level);
+                            if (level > ctx.stats.relax) ctx.stats.relax = level;
+                            placed = true;
+                        }
+                        if (!placed) return false;
+                    }
+                    return true;
                 }
 
                 // 最终兜底：按打乱顺序逐个落座（尽量先满足约束，最后用纯空位）
@@ -2229,7 +2279,7 @@
                  * 概率规则在这里掷一次骰子；未命中则这条规则本次不登记。
                  */
                 _buildRuleModel() {
-                    const model = { fixed: new Map(), singles: new Map(), pairs: new Map(), active: false };
+                    const model = { fixed: new Map(), singles: new Map(), pairs: new Map(), deskPairs: [], active: false };
                     if (!this._rulesActive()) return model;
                     model.active = true;
                     const R = 7, C = 8;
@@ -2400,6 +2450,7 @@
                             if (n1 === n2 || !known.has(n1) || !known.has(n2)) continue;
                             const sameDesk = (r, c, p) => r === p.r && isSameDesk(c, p.c);
                             addPair(n1, n2, sameDesk, sameDesk);
+                            model.deskPairs.push([n1, n2]);
                             continue;
                         }
                         // 0 / 1：距离约束
@@ -2429,11 +2480,13 @@
                 _repeatCheckText() {
                     const guard = this._repeatGuard;
                     if (!guard) return '📌 反重复：首次运行，已建立本周基准座位（下周起自动避开旧座位与邻座）';
-                    let exact = 0, near = 0, around = 0, edgeBad = 0, frontBad = 0, checked = 0;
+                    const locked = this._ruleLockedNames || new Set();
+                    let exact = 0, near = 0, around = 0, edgeBad = 0, frontBad = 0, checked = 0, lockedCount = 0;
                     for (let r = 0; r < 7; r++) {
                         for (let c = 0; c < 8; c++) {
                             const n = this.ans[r][c];
                             if (!n || n === ' ') continue;
+                            if (locked.has(n)) { lockedCount++; continue; }   // 固定座位/同桌规则锁定，座位由规则决定
                             checked++;
                             const info = guard.byName.get(n);
                             if (!info) continue;
@@ -2445,7 +2498,7 @@
                             if (info.front2 && (r < 4 || r > 6)) frontBad++;
                         }
                     }
-                    return `📌 反重复检查（${checked} 人）：坐回原座位 ${exact} 人 · 仍在邻座 ${near} 人 · 周围同学与上次相同 ${around} 人`
+                    return `📌 反重复检查（有效 ${checked} 人，规则锁定 ${lockedCount} 人）：坐回原座位 ${exact} 人 · 仍在邻座 ${near} 人 · 周围同学与上次相同 ${around} 人`
                         + ` · 连续靠窗未坐中间 ${edgeBad} 人 · 连续前三排未坐后三排 ${frontBad} 人`;
                 }
 
