@@ -200,3 +200,9 @@ google:
         sidebar-detail: true
         content_header: false
         content_footer: false
+
+# Jekyll 构建时排除 Electron 工程与依赖
+exclude:
+  - electron
+  - node_modules
+  - vendor

@@ -1,0 +1,49 @@
+{
+  "name": "placement-school",
+  "version": "1.0.0",
+  "private": true,
+  "description": "iAxiom 座位表生成器 - Electron 桌面版（Windows 10 x64）",
+  "author": "zhaiyiyou",
+  "license": "MIT",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "electron": "37.2.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "io.github.zhaiyiyou.placementschool",
+    "productName": "PlacementSchool",
+    "copyright": "Copyright © 2026 zhaiyiyou",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "renderer/**/*",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        { "target": "nsis", "arch": ["x64"] }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "PlacementSchool-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "座位表生成器",
+      "artifactName": "PlacementSchool-Setup.${ext}",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}
