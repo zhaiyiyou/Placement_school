@@ -25,6 +25,103 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let mainWindow = null;
+let splashWindow = null;
+
+// 启动动画至少展示的时长（毫秒），在此期间主窗口在后台加载。
+const SPLASH_MIN_MS = 4200;
+// 极端情况下的兜底：即使主窗口还没 ready，也避免一直停在动画上。
+const SPLASH_MAX_MS = 12000;
+let splashStartedAt = 0;
+let mainReady = false;
+let mainRevealed = false;
+let revealTimer = null;
+let forceRevealTimer = null;
+
+function revealMainWindow() {
+  if (mainRevealed) return;
+  mainRevealed = true;
+  clearTimeout(revealTimer);
+  clearTimeout(forceRevealTimer);
+
+  // 先关闭置顶的启动动画，稍等片刻再显示主窗口：
+  // 否则 Windows 关闭置顶窗口后会把焦点交还给之前的窗口（如聊天软件），
+  // 主窗口虽然已显示，却容易被压在其他窗口后面。
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.close();
+  }
+  splashWindow = null;
+
+  setTimeout(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  }, 180);
+}
+
+function maybeRevealMainWindow() {
+  if (mainRevealed || !mainReady || !mainWindow) return;
+  const elapsed = Date.now() - splashStartedAt;
+  if (elapsed >= SPLASH_MIN_MS) {
+    revealMainWindow();
+    return;
+  }
+  clearTimeout(revealTimer);
+  revealTimer = setTimeout(() => {
+    if (mainReady) revealMainWindow();
+  }, SPLASH_MIN_MS - elapsed);
+}
+
+function createSplashWindow() {
+  splashStartedAt = Date.now();
+  splashWindow = new BrowserWindow({
+    width: 820,
+    height: 600,
+    center: true,
+    frame: false,
+    resizable: false,
+    movable: true,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    show: false,
+    title: '元旦快乐 · 2027',
+    backgroundColor: '#12030a',
+    icon: path.join(__dirname, 'build', 'icon.ico'),
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false
+    }
+  });
+
+  splashWindow.once('ready-to-show', () => {
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.show();
+      splashWindow.focus();
+    }
+  });
+
+  // 关闭动画窗口（如用户 Alt+F4）时直接进入主界面
+  splashWindow.on('closed', () => {
+    splashWindow = null;
+    if (!mainRevealed) revealMainWindow();
+  });
+
+  // Esc / Enter / 空格 可跳过动画
+  splashWindow.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    if (input.key === 'Escape' || input.key === 'Enter' || input.key === ' ') {
+      event.preventDefault();
+      revealMainWindow();
+    }
+  });
+
+  splashWindow.loadFile(path.join(__dirname, 'splash', 'index.html'));
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -34,6 +131,7 @@ function createWindow() {
     minHeight: 680,
     title: 'iAxiom Placement System',
     backgroundColor: '#0b1220',
+    center: true,
     show: false,
     autoHideMenuBar: true,
     icon: path.join(__dirname, 'build', 'icon.ico'),
@@ -49,7 +147,8 @@ function createWindow() {
   });
 
   mainWindow.once('ready-to-show', () => {
-    if (mainWindow) mainWindow.show();
+    mainReady = true;
+    maybeRevealMainWindow();
   });
 
   mainWindow.loadURL(APP_URL);
@@ -130,6 +229,13 @@ if (!gotLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
+    // 启动动画期间再次打开应用，聚焦动画窗口，避免主界面提前出现
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      if (splashWindow.isMinimized()) splashWindow.restore();
+      splashWindow.show();
+      splashWindow.focus();
+      return;
+    }
     if (mainWindow) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
@@ -141,7 +247,14 @@ if (!gotLock) {
     Menu.setApplicationMenu(null);
     registerAppProtocol();
     registerDownloadHandler();
+    createSplashWindow();
     createWindow();
+    forceRevealTimer = setTimeout(() => {
+      if (!mainRevealed) {
+        mainReady = true;
+        revealMainWindow();
+      }
+    }, SPLASH_MAX_MS);
   });
 
   app.on('activate', () => {

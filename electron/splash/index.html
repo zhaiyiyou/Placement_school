@@ -1,0 +1,592 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>元旦快乐 · 2027</title>
+<style>
+    @font-face {
+        font-family: "MaShanZheng";
+        src: url("fonts/MaShanZheng-Regular.ttf") format("truetype");
+        font-weight: 400;
+        font-style: normal;
+        font-display: block;
+    }
+
+    :root {
+        --gold: #ffd166;
+        --gold-light: #fff2c2;
+        --red: #d7263d;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+    }
+
+    body {
+        font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", sans-serif;
+        color: #fff6dd;
+        user-select: none;
+        cursor: default;
+        background:
+            radial-gradient(120% 90% at 50% 0%, #4a0d1a 0%, #260611 38%, #12030a 74%, #080106 100%);
+    }
+
+    /* 星空 */
+    body::before {
+        content: "";
+        position: fixed;
+        inset: 0;
+        z-index: 0;
+        pointer-events: none;
+        background-image:
+            radial-gradient(1.5px 1.5px at 12% 18%, rgba(255, 255, 255, 0.85), transparent 100%),
+            radial-gradient(1.2px 1.2px at 24% 8%, rgba(255, 240, 200, 0.7), transparent 100%),
+            radial-gradient(1.8px 1.8px at 33% 27%, rgba(255, 255, 255, 0.65), transparent 100%),
+            radial-gradient(1.2px 1.2px at 46% 12%, rgba(255, 235, 190, 0.7), transparent 100%),
+            radial-gradient(1.6px 1.6px at 57% 30%, rgba(255, 255, 255, 0.7), transparent 100%),
+            radial-gradient(1.2px 1.2px at 68% 9%, rgba(255, 255, 255, 0.75), transparent 100%),
+            radial-gradient(1.7px 1.7px at 79% 24%, rgba(255, 240, 200, 0.65), transparent 100%),
+            radial-gradient(1.3px 1.3px at 89% 14%, rgba(255, 255, 255, 0.75), transparent 100%),
+            radial-gradient(1.2px 1.2px at 94% 33%, rgba(255, 235, 190, 0.6), transparent 100%),
+            radial-gradient(1.4px 1.4px at 7% 42%, rgba(255, 255, 255, 0.55), transparent 100%),
+            radial-gradient(1.3px 1.3px at 26% 46%, rgba(255, 240, 200, 0.5), transparent 100%),
+            radial-gradient(1.5px 1.5px at 71% 44%, rgba(255, 255, 255, 0.55), transparent 100%),
+            radial-gradient(1.2px 1.2px at 85% 50%, rgba(255, 235, 190, 0.5), transparent 100%);
+        opacity: 0.65;
+        animation: twinkle 3.8s ease-in-out infinite alternate;
+    }
+
+    @keyframes twinkle {
+        from { opacity: 0.35; }
+        to { opacity: 0.85; }
+    }
+
+    #fireworks {
+        position: fixed;
+        inset: 0;
+        z-index: 1;
+        width: 100%;
+        height: 100%;
+        pointer-events: none;
+    }
+
+    .vignette {
+        position: fixed;
+        inset: 0;
+        z-index: 2;
+        pointer-events: none;
+        background: radial-gradient(75% 65% at 50% 45%, transparent 30%, rgba(0, 0, 0, 0.58) 100%);
+    }
+
+    /* 红灯笼 */
+    .lantern {
+        position: absolute;
+        top: -10px;
+        z-index: 4;
+        width: 78px;
+        transform-origin: 50% 0;
+        animation: sway 3.4s ease-in-out infinite alternate;
+        filter: drop-shadow(0 12px 20px rgba(0, 0, 0, 0.4));
+    }
+
+    .lantern.left { left: 28px; }
+    .lantern.right { right: 28px; animation-delay: -1.7s; }
+
+    .lantern .cord {
+        width: 2px;
+        height: 38px;
+        margin: 0 auto;
+        background: linear-gradient(180deg, #ffe08a, #b8860b);
+    }
+
+    .lantern .cap {
+        width: 42px;
+        height: 8px;
+        margin: 0 auto;
+        border-radius: 4px;
+        background: linear-gradient(180deg, #fff0b8, #c99324);
+        box-shadow: 0 0 10px rgba(255, 190, 60, 0.45);
+    }
+
+    .lantern .body {
+        position: relative;
+        width: 78px;
+        height: 96px;
+        margin: 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 50% / 44%;
+        border: 2px solid rgba(255, 209, 102, 0.65);
+        background: radial-gradient(circle at 35% 28%, #ff7a6b 0%, #e32626 42%, #a50d17 78%, #6d0610 100%);
+        box-shadow:
+            0 0 30px rgba(255, 80, 50, 0.45),
+            inset -12px -10px 22px rgba(60, 0, 0, 0.35),
+            inset 8px 8px 18px rgba(255, 220, 150, 0.16);
+        color: #ffe9a8;
+        font-size: 38px;
+        font-weight: 900;
+        text-shadow: 0 2px 6px rgba(90, 0, 0, 0.75);
+    }
+
+    .lantern .body::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        border-radius: inherit;
+        pointer-events: none;
+        background: repeating-linear-gradient(90deg, transparent 0 12px, rgba(255, 210, 150, 0.14) 12px 13px);
+    }
+
+    .lantern .body span { position: relative; z-index: 1; }
+
+    .lantern .tassel {
+        width: 5px;
+        height: 38px;
+        margin: 2px auto 0;
+        border-radius: 3px;
+        background: linear-gradient(180deg, #ffd166, #d69a1a);
+        box-shadow: 0 0 10px rgba(255, 190, 60, 0.35);
+    }
+
+    @keyframes sway {
+        from { transform: rotate(-3deg); }
+        to { transform: rotate(3deg); }
+    }
+
+    /* 主内容 */
+    .scene {
+        position: relative;
+        z-index: 3;
+        width: 100%;
+        height: 100%;
+        padding: 26px 90px 22px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+    }
+
+    .medallion-wrap {
+        position: relative;
+        width: 208px;
+        height: 208px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .medallion {
+        position: relative;
+        z-index: 1;
+        width: 194px;
+        height: 194px;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 2px solid rgba(255, 205, 100, 0.88);
+        background:
+            radial-gradient(circle at 50% 32%, rgba(255, 238, 190, 0.3), rgba(120, 18, 28, 0.55) 68%, rgba(40, 4, 12, 0.85));
+        box-shadow:
+            0 0 0 6px rgba(255, 205, 100, 0.08),
+            0 0 36px rgba(255, 150, 60, 0.5),
+            inset 0 0 30px rgba(255, 180, 80, 0.25);
+        animation: bob 3.4s ease-in-out infinite;
+    }
+
+    .medallion::before {
+        content: "";
+        position: absolute;
+        inset: -11px;
+        border-radius: 50%;
+        border: 1px dashed rgba(255, 220, 150, 0.5);
+        animation: spin 18s linear infinite;
+    }
+
+    .medallion .bocchi {
+        width: auto;
+        height: 178px;
+        max-width: 178px;
+        object-fit: contain;
+        filter: drop-shadow(0 8px 14px rgba(0, 0, 0, 0.45));
+    }
+
+    @keyframes bob {
+        0%, 100% { transform: translateY(0); }
+        50% { transform: translateY(-7px); }
+    }
+
+    @keyframes spin {
+        to { transform: rotate(360deg); }
+    }
+
+    .sparkle {
+        position: absolute;
+        color: #ffe9a8;
+        font-size: 15px;
+        text-shadow: 0 0 12px rgba(255, 210, 110, 0.9);
+        animation: sparkle 1.8s ease-in-out infinite alternate;
+        pointer-events: none;
+    }
+
+    .sparkle.s1 { left: -2px; top: 22px; animation-delay: 0.1s; }
+    .sparkle.s2 { right: 0; top: 48px; font-size: 12px; animation-delay: 0.7s; }
+    .sparkle.s3 { left: 18px; bottom: 6px; font-size: 11px; animation-delay: 1.1s; }
+    .sparkle.s4 { right: 14px; bottom: 10px; animation-delay: 0.4s; }
+
+    @keyframes sparkle {
+        from { opacity: 0.25; transform: scale(0.75) rotate(0deg); }
+        to { opacity: 1; transform: scale(1.15) rotate(35deg); }
+    }
+
+    .year-pill {
+        margin-top: 12px;
+        padding: 5px 18px;
+        border-radius: 999px;
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.16em;
+        color: #ffe9b0;
+        background: linear-gradient(90deg, rgba(215, 38, 61, 0.58), rgba(255, 160, 50, 0.24), rgba(215, 38, 61, 0.58));
+        border: 1px solid rgba(255, 213, 79, 0.55);
+        box-shadow: 0 0 20px rgba(255, 160, 60, 0.2);
+    }
+
+    .greeting {
+        display: flex;
+        gap: 10px;
+        margin-top: 0;
+        font-family: "MaShanZheng", "STXingkai", "Microsoft YaHei", serif;
+        font-size: 118px;
+        line-height: 1.18;
+        font-weight: 400;
+        letter-spacing: 0;
+        filter: drop-shadow(0 0 12px rgba(255, 185, 55, 0.4));
+        animation: glowPulse 2.6s ease-in-out 1.3s infinite alternate;
+    }
+
+    .greeting .char {
+        display: inline-block;
+        opacity: 0;
+        background: linear-gradient(180deg, #fffbe8 0%, #ffe9a8 30%, #ffc94d 62%, #ff9f2e 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        filter: drop-shadow(0 3px 0 rgba(122, 20, 10, 0.9));
+        animation: charIn 0.85s cubic-bezier(0.18, 0.9, 0.3, 1.25) forwards;
+        animation-delay: calc(0.32s + var(--i) * 0.12s);
+    }
+
+    @keyframes charIn {
+        0% { opacity: 0; transform: translateY(28px) scale(0.55) rotate(-10deg); }
+        72% { opacity: 1; transform: translateY(-7px) scale(1.07) rotate(1.5deg); }
+        100% { opacity: 1; transform: translateY(0) scale(1) rotate(0deg); }
+    }
+
+    @keyframes glowPulse {
+        from { filter: drop-shadow(0 0 10px rgba(255, 185, 55, 0.35)); }
+        to { filter: drop-shadow(0 0 26px rgba(255, 185, 55, 0.8)); }
+    }
+
+    .sub {
+        margin-top: 4px;
+        padding-left: 0.42em;
+        font-size: 14px;
+        font-weight: 500;
+        letter-spacing: 0.42em;
+        color: #ffdca1;
+        opacity: 0.92;
+        animation: fadeUp 0.9s ease-out 0.9s both;
+    }
+
+    .loading {
+        margin-top: 24px;
+        font-size: 13px;
+        letter-spacing: 0.08em;
+        color: rgba(255, 240, 214, 0.82);
+        animation: fadeUp 0.9s ease-out 1.1s both;
+    }
+
+    .loading::after {
+        content: "";
+        display: inline-block;
+        width: 1.3em;
+        text-align: left;
+        animation: dots 1.2s steps(4, end) infinite;
+    }
+
+    @keyframes dots {
+        0% { content: ""; }
+        25% { content: "."; }
+        50% { content: ".."; }
+        75% { content: "..."; }
+        100% { content: ""; }
+    }
+
+    .progress {
+        width: 220px;
+        height: 5px;
+        margin-top: 10px;
+        border-radius: 999px;
+        overflow: hidden;
+        background: rgba(255, 255, 255, 0.1);
+        box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.45);
+        animation: fadeUp 0.9s ease-out 1.1s both;
+    }
+
+    .progress i {
+        display: block;
+        height: 100%;
+        width: 0;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #ff5d5d, #ffcf5c, #fff3b0, #ffcf5c, #ff5d5d);
+        background-size: 200% 100%;
+        animation: progress 4.2s linear forwards, shimmer 1.6s linear infinite;
+    }
+
+    @keyframes progress {
+        to { width: 100%; }
+    }
+
+    @keyframes shimmer {
+        to { background-position: 200% 0; }
+    }
+
+    .skip {
+        margin-top: 12px;
+        font-size: 11px;
+        letter-spacing: 0.1em;
+        color: rgba(255, 240, 214, 0.35);
+        animation: fadeUp 0.9s ease-out 1.5s both;
+    }
+
+    @keyframes fadeUp {
+        from { opacity: 0; transform: translateY(8px); }
+        to { opacity: 1; transform: translateY(0); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .greeting .char, .medallion, .medallion::before, .sparkle, .lantern, .greeting { animation-duration: 0.001s; }
+    }
+</style>
+</head>
+<body>
+    <div class="lantern left" aria-hidden="true">
+        <div class="cord"></div>
+        <div class="cap"></div>
+        <div class="body"><span>元</span></div>
+        <div class="cap"></div>
+        <div class="tassel"></div>
+    </div>
+    <div class="lantern right" aria-hidden="true">
+        <div class="cord"></div>
+        <div class="cap"></div>
+        <div class="body"><span>旦</span></div>
+        <div class="cap"></div>
+        <div class="tassel"></div>
+    </div>
+
+    <canvas id="fireworks" aria-hidden="true"></canvas>
+    <div class="vignette" aria-hidden="true"></div>
+
+    <main class="scene">
+        <div class="medallion-wrap">
+            <span class="sparkle s1" aria-hidden="true">✦</span>
+            <span class="sparkle s2" aria-hidden="true">✧</span>
+            <span class="sparkle s3" aria-hidden="true">✦</span>
+            <span class="sparkle s4" aria-hidden="true">✧</span>
+            <div class="medallion">
+                <img class="bocchi" src="bocchi.png" alt="Q版波奇（后藤一里）">
+            </div>
+        </div>
+
+        <div class="year-pill">2027 · 丁未羊年</div>
+
+        <h1 class="greeting" aria-label="元旦快乐">
+            <span class="char" style="--i:0" aria-hidden="true">元</span>
+            <span class="char" style="--i:1" aria-hidden="true">旦</span>
+            <span class="char" style="--i:2" aria-hidden="true">快</span>
+            <span class="char" style="--i:3" aria-hidden="true">乐</span>
+        </h1>
+
+        <p class="sub">HAPPY NEW YEAR · 2027</p>
+        <p class="loading">座位表生成器 正在启动</p>
+        <div class="progress"><i></i></div>
+        <p class="skip">按 Esc 跳过</p>
+    </main>
+
+    <script>
+        (function () {
+            const canvas = document.getElementById('fireworks');
+            const ctx = canvas.getContext('2d');
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            let W = window.innerWidth;
+            let H = window.innerHeight;
+
+            function resize() {
+                W = window.innerWidth;
+                H = window.innerHeight;
+                canvas.width = Math.floor(W * dpr);
+                canvas.height = Math.floor(H * dpr);
+                canvas.style.width = W + 'px';
+                canvas.style.height = H + 'px';
+                ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+            }
+
+            resize();
+            window.addEventListener('resize', resize);
+
+            const COLORS = ['#ff5a5f', '#ffd166', '#fff1a8', '#ff8fab', '#7bdff2', '#c77dff', '#ff9f1c', '#ff7b7b'];
+            const rockets = [];
+            const particles = [];
+            const flashes = [];
+            const rand = (min, max) => min + Math.random() * (max - min);
+            const pick = (arr) => arr[(Math.random() * arr.length) | 0];
+
+            function launchRocket() {
+                const x = rand(W * 0.12, W * 0.88);
+                const targetY = rand(H * 0.14, H * 0.44);
+                const color = pick(COLORS);
+                rockets.push({
+                    x,
+                    y: H + 8,
+                    px: x,
+                    py: H + 8,
+                    vx: rand(-0.5, 0.5),
+                    vy: rand(-9.5, -7),
+                    targetY,
+                    color,
+                    particles: 90 + Math.floor(Math.random() * 60),
+                    width: rand(1.6, 2.4)
+                });
+            }
+
+            function explode(rocket) {
+                const baseColor = rocket.color;
+                const count = rocket.particles;
+                for (let i = 0; i < count; i++) {
+                    const angle = (Math.PI * 2 * i) / count + rand(-0.06, 0.06);
+                    const speed = rand(1.2, 5.4) * (Math.random() < 0.25 ? 1.2 : 1);
+                    const color = Math.random() < 0.32 ? pick(COLORS) : baseColor;
+                    particles.push({
+                        x: rocket.x,
+                        y: rocket.y,
+                        px: rocket.x,
+                        py: rocket.y,
+                        vx: Math.cos(angle) * speed,
+                        vy: Math.sin(angle) * speed,
+                        life: 1,
+                        decay: rand(0.007, 0.016),
+                        color,
+                        size: rand(0.8, 2.2)
+                    });
+                }
+                flashes.push({
+                    x: rocket.x,
+                    y: rocket.y,
+                    life: 1,
+                    color: baseColor,
+                    radius: rand(36, 64)
+                });
+            }
+
+            function frame() {
+                // 用 destination-out 做拖尾淡出，让背景与星空仍然透出
+                ctx.globalCompositeOperation = 'destination-out';
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.16)';
+                ctx.fillRect(0, 0, W, H);
+                ctx.globalCompositeOperation = 'lighter';
+
+                for (let i = flashes.length - 1; i >= 0; i--) {
+                    const f = flashes[i];
+                    f.life -= 0.08;
+                    if (f.life <= 0) {
+                        flashes.splice(i, 1);
+                        continue;
+                    }
+                    const g = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.radius);
+                    g.addColorStop(0, 'rgba(255, 255, 255, ' + (0.5 * f.life) + ')');
+                    g.addColorStop(0.35, 'rgba(255, 220, 160, ' + (0.28 * f.life) + ')');
+                    g.addColorStop(1, 'rgba(255, 200, 120, 0)');
+                    ctx.fillStyle = g;
+                    ctx.beginPath();
+                    ctx.arc(f.x, f.y, f.radius, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                for (let i = rockets.length - 1; i >= 0; i--) {
+                    const r = rockets[i];
+                    r.px = r.x;
+                    r.py = r.y;
+                    r.x += r.vx;
+                    r.y += r.vy;
+                    r.vy += 0.055;
+
+                    ctx.globalAlpha = 0.9;
+                    ctx.strokeStyle = r.color;
+                    ctx.lineWidth = r.width;
+                    ctx.lineCap = 'round';
+                    ctx.beginPath();
+                    ctx.moveTo(r.px, r.py);
+                    ctx.lineTo(r.x, r.y);
+                    ctx.stroke();
+
+                    ctx.globalAlpha = 1;
+                    ctx.fillStyle = '#fff7d6';
+                    ctx.beginPath();
+                    ctx.arc(r.x, r.y, 1.8, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    if (r.y <= r.targetY || r.vy >= 0) {
+                        explode(r);
+                        rockets.splice(i, 1);
+                    }
+                }
+
+                for (let i = particles.length - 1; i >= 0; i--) {
+                    const p = particles[i];
+                    p.px = p.x;
+                    p.py = p.y;
+                    p.vx *= 0.985;
+                    p.vy = p.vy * 0.985 + 0.045;
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    p.life -= p.decay;
+                    if (p.life <= 0) {
+                        particles.splice(i, 1);
+                        continue;
+                    }
+                    ctx.globalAlpha = Math.max(0, p.life);
+                    ctx.strokeStyle = p.color;
+                    ctx.lineWidth = p.size;
+                    ctx.lineCap = 'round';
+                    ctx.beginPath();
+                    ctx.moveTo(p.px, p.py);
+                    ctx.lineTo(p.x, p.y);
+                    ctx.stroke();
+                }
+
+                ctx.globalAlpha = 1;
+                ctx.globalCompositeOperation = 'source-over';
+                requestAnimationFrame(frame);
+            }
+
+            // 开场齐射
+            launchRocket();
+            setTimeout(launchRocket, 240);
+            setTimeout(launchRocket, 520);
+            setTimeout(launchRocket, 900);
+            setInterval(function () {
+                if (rockets.length < 4) launchRocket();
+            }, 620);
+            requestAnimationFrame(frame);
+        })();
+    </script>
+</body>
+</html>

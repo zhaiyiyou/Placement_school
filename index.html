@@ -45,6 +45,20 @@
     transition: transform 0.15s ease, box-shadow 0.15s ease;
   }
   .btn:hover { transform: translateY(-2px); box-shadow: 0 14px 36px rgba(110, 231, 255, 0.5); }
+  .btn-web {
+    display: block;
+    width: fit-content;
+    margin: 14px auto 0;
+    color: #eaf1ff;
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(143, 180, 255, 0.45);
+    box-shadow: none;
+    font-size: 15px;
+    padding: 13px 26px;
+  }
+  .btn-web:hover { background: rgba(143, 180, 255, 0.18); box-shadow: 0 10px 26px rgba(0, 0, 0, 0.3); }
+  .web-tip { margin-top: 10px; font-size: 13px; color: #9fb0e2; }
+  .web-tip a { color: #8fb4ff; }
   .hint { margin-top: 18px; font-size: 13px; color: #93a4d6; line-height: 1.7; }
   .hint a { color: #8fb4ff; }
   .meta { margin-top: 26px; font-size: 12.5px; color: #7f8fbf; line-height: 1.9; }
@@ -63,20 +77,27 @@
     <div class="logo"><img src="favicon.ico" alt="图标"></div>
     <h1>iAxiom 座位表生成器</h1>
     <p class="sub">Windows 桌面版（Electron）· 逐人抽座 + 反重复 + 规则约束</p>
-    <span class="badge">Windows 10 / 11 · 64 位</span>
+    <span class="badge">v1.1.0 · Windows 10 / 11 · 64 位</span>
     <br>
-    <a class="btn" href="https://gh-proxy.com/https://github.com/zhaiyiyou/Placement_school/releases/latest/download/PlacementSchool-Setup.exe">
+    <a class="btn" id="download" href="https://gh-proxy.com/https://github.com/zhaiyiyou/Placement_school/releases/latest/download/PlacementSchool-Setup.exe">
       ⬇ 下载安装程序（GitHub 加速）
     </a>
+    <a class="btn btn-web" href="web/">
+      🎲 网页生成（免安装）
+    </a>
+    <p class="web-tip">
+      不想安装？可以直接在 <a href="web/">浏览器里随机生成座位表</a>，功能与桌面版一致。
+    </p>
     <p class="hint">
       加速链接无法下载时，请尝试
       <a href="https://ghproxy.net/https://github.com/zhaiyiyou/Placement_school/releases/latest/download/PlacementSchool-Setup.exe">备用加速线路</a>
       或访问
       <a href="https://github.com/zhaiyiyou/Placement_school/releases/latest">GitHub Release 页面</a>
       直接下载。<br>
-      SHA256：7BC5941E…77D880（完整值见 Release 说明）
+      SHA256：E110DFB8…46190B（完整值见 Release 说明）
     </p>
     <ul>
+      <li>启动时播放元旦烟花动画：Q版波奇、毛笔艺术字「元旦快乐」、2027 丁未羊年</li>
       <li>安装后自动从 47.108.28.79 获取名单、规则与配置</li>
       <li>本地保存最近两次座位历史，自动避开旧座位与旧邻座</li>
       <li>支持导出座位表（含历史缓存）与「读取缓存」恢复</li>

@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
     
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>iAxiom Placement System hyper version</title>
+    <title>iAxiom 座位表生成器</title>
     <style>
         /* ============================================================
            iAxiom Placement System — Liquid Glass UI
@@ -869,7 +869,7 @@
                 <div class="title-bar-left">
                     <div class="app-icon">📐</div>
                     <span class="app-title">iAxiom Placement System</span>
-                    <span class="app-version">v10.0.0</span>
+                    <span class="app-version">v10.1.0</span>
                 </div>
                 <div class="title-bar-right">
                     <span class="mode-badge normal" id="modeBadge">普通模式</span>
@@ -974,6 +974,19 @@
                     }
                 }
                 return REMOTE_BASE_URL;
+            }
+
+            // 网页版（部署在 GitHub Pages 的 web/index.html）无法在浏览器里直接读取
+            // http://47.108.28.79/file/222：HTTPS 页面会被混合内容拦截，且该服务器没有 CORS 头。
+            // 因此网页版优先读取同源的数据镜像（仓库根目录下的 students.txt / rules.txt 等），
+            // 远端地址仍作为后备；桌面端（placement://）没有镜像，始终使用远端地址。
+            function getMirrorBaseUrl() {
+                try {
+                    if (typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:')) {
+                        return new URL('../', location.href).href.replace(/\/$/, '');
+                    }
+                } catch (e) { /* 静默处理 */ }
+                return null;
             }
 
             function getTimeStr() {
@@ -1175,6 +1188,7 @@
                     this.specialPassword = BUILTIN_SPECIAL_PASSWORD;
                     this.passwordFetchFailed = false;
                     this.remoteBaseUrl = getRemoteBaseUrl();
+                    this.mirrorBaseUrl = getMirrorBaseUrl();
                     this.isFileOrigin = (typeof location !== 'undefined' && location.protocol === 'file:');
 
                     // DOM 元素引用
@@ -1396,7 +1410,7 @@
                         if (this.isFileOrigin) {
                             throw new Error('当前以本地文件方式打开（Origin: null），服务器会返回 500');
                         }
-                        const resp = await this._fetchWithTimeout(`${this.remoteBaseUrl}/password.txt`, { timeout: 6000 });
+                        const resp = await this._fetchDataFile('password.txt', 6000);
                         const text = resp.trim().split(/\r?\n/);
                         if (text.length >= 2 && text[0].trim() && text[1].trim()) {
                             this.normalPassword = text[0].trim();
@@ -1556,6 +1570,26 @@
                     return text.replace(/^\ufeff/, '');
                 }
 
+                // 读取数据文件：网页版优先同源镜像，桌面端直接读远端；
+                // 任何一方失败都会继续尝试另一个来源。
+                async _fetchDataFile(fileName, timeout = 20000) {
+                    const urls = [];
+                    if (this.mirrorBaseUrl) {
+                        urls.push(`${this.mirrorBaseUrl}/${fileName}`);
+                    }
+                    urls.push(`${this.remoteBaseUrl}/${fileName}`);
+                    let lastError = null;
+                    for (const url of urls) {
+                        try {
+                            const text = await this._fetchWithTimeout(url, { timeout });
+                            return text.replace(/^\ufeff/, '');
+                        } catch (e) {
+                            lastError = e;
+                        }
+                    }
+                    throw lastError || new Error(`无法读取 ${fileName}`);
+                }
+
                 // ---------- 在线获取名单 ----------
                 async _handleDownload() {
                     if (this.downloading) { alert('正在获取远程名单，请稍候...'); return; }
@@ -1579,7 +1613,7 @@
                             return;
                         }
 
-                        const studentsText = await this._fetchText(`${this.remoteBaseUrl}/students.txt`);
+                        const studentsText = await this._fetchDataFile('students.txt');
                         let firstLine = null;
                         for (const line of studentsText.split(/\r?\n/)) {
                             const s = line.trim().replace(/^\ufeff/, '');
@@ -1588,7 +1622,7 @@
                         if (!firstLine) throw new Error('远程 students.txt 格式不正确');
                         this.students = firstLine.split(/\s+/).filter(s => s.length > 0);
 
-                        const rulesText = await this._fetchText(`${this.remoteBaseUrl}/rules.txt`);
+                        const rulesText = await this._fetchDataFile('rules.txt');
                         const rules = [];
                         for (const line of rulesText.split(/\r?\n/)) {
                             const s = line.trim().replace(/^\ufeff/, '');
@@ -2572,7 +2606,7 @@
                 // ---------- 访客页面 ----------
                 async _loadGuestPageInfo() {
                     try {
-                        const txt = await this._fetchText(`${this.remoteBaseUrl}/page.txt`, 6000);
+                        const txt = await this._fetchDataFile('page.txt', 6000);
                         let line = null;
                         for (const l of txt.split(/\r?\n/)) {
                             const s = l.trim();
